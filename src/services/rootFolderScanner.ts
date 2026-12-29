@@ -308,6 +308,16 @@ function parseMasterBuffer(params: {
   const summaryParts: string[] = [];
 
   for (const sheetName of wb.SheetNames) {
+    const normSheet = normAscii(sheetName);
+    if (
+      normSheet === 'INSTRUCCIONES' ||
+      normSheet === 'GUIA' ||
+      normSheet === 'LEEME' ||
+      normSheet === 'LISTAS' ||
+      normSheet === 'MAESTROS_LISTAS'
+    ) {
+      continue;
+    }
     const ws = wb.Sheets[sheetName];
     if (!ws) continue;
     const { headerKeys, rows } = extractSheetRowsWithSmartHeader(ws);

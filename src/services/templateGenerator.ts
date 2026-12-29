@@ -1,10 +1,13 @@
 import ExcelJS from 'exceljs';
 import {
+  AreaBudget,
   AreaMaster,
   CatalogProduct,
   LA_ESPERANZA_SUBSEDES,
+  NisiraEquivalence,
   OFFICIAL_CONSUMERS_ARANDANOS,
   OFFICIAL_CONSUMERS_UVA,
+  OFFICIAL_GERENCIAS,
   PISCO_SUBSEDES,
   RequestLine,
   SUGGESTED_COLORS,
@@ -12,7 +15,12 @@ import {
   UNIFIED_TEMPLATE_SHEETS_UVA,
   USER_FORMAT_HEADERS,
 } from '../core/types';
-import { formatDatePe, normalizeCodeString } from '../core/calculations';
+import {
+  formatDatePe,
+  normalizeCampaignCode,
+  normalizeCodeString,
+  normalizeConsumerCode,
+} from '../core/calculations';
 
 export interface TemplateGenerationOptions {
   onlyUtilesAndLimpieza: boolean;
@@ -612,3 +620,600 @@ export async function generateConsolidadoWorkbook(requests: RequestLine[]): Prom
 
   return wb.xlsx.writeBuffer();
 }
+
+export type MasterTemplateFillMode = 'EMPTY_WITH_EXAMPLES' | 'PREFILL_CURRENT';
+
+export interface MasterCatalogTemplateOptions {
+  mode: MasterTemplateFillMode;
+  catalog?: CatalogProduct[];
+}
+
+export interface MasterEquivalencesTemplateOptions {
+  mode: MasterTemplateFillMode;
+  equivalencesUva?: NisiraEquivalence[];
+  equivalencesArandanos?: NisiraEquivalence[];
+}
+
+export interface MasterBudgetTemplateOptions {
+  mode: MasterTemplateFillMode;
+  campana: string;
+  gerencias?: string[];
+  budgetsUva?: AreaBudget[];
+  budgetsArandanos?: AreaBudget[];
+}
+
+function addMasterInstructionsSheet(
+  wb: ExcelJS.Workbook,
+  title: string,
+  subtitle: string,
+  rows: Array<[string, string]>
+) {
+  const ws = wb.addWorksheet('INSTRUCCIONES', {
+    views: [{ showGridLines: true }],
+  });
+  ws.columns = [
+    { width: 4 },
+    { width: 32 },
+    { width: 84 },
+  ];
+
+  ws.mergeCells('B2:C2');
+  const tCell = ws.getCell('B2');
+  tCell.value = title;
+  tCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  tCell.fill = NAVY_FILL;
+  tCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ws.getRow(2).height = 30;
+
+  ws.mergeCells('B3:C3');
+  const sCell = ws.getCell('B3');
+  sCell.value = subtitle;
+  sCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF0F2942' } };
+  sCell.fill = HEADER_SUB_FILL;
+  sCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ws.getRow(3).height = 22;
+
+  rows.forEach(([label, detail], i) => {
+    const r = 5 + i;
+    const c1 = ws.getCell(`B${r}`);
+    const c2 = ws.getCell(`C${r}`);
+    c1.value = label;
+    c2.value = detail;
+    c1.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c1.fill = EMERALD_FILL;
+    c1.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true, indent: 1 };
+    c1.border = THIN_BORDER;
+
+    c2.font = { name: 'Calibri', size: 10, color: { argb: 'FF1E293B' } };
+    c2.fill = LIGHT_SLATE_FILL;
+    c2.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    c2.border = THIN_BORDER;
+    ws.getRow(r).height = 36;
+  });
+}
+
+/**
+ * Generates Master Excel #1 for 00_MAESTROS/Catalogo_Utiles_NISIRA.xlsx
+ * Columns match rootFolderScanner.ts parseMasterBuffer 1-to-1.
+ */
+export async function generateMasterCatalogTemplateWorkbook(
+  options: MasterCatalogTemplateOptions
+): Promise<ArrayBuffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'ControlÚtiles NISIRA';
+  wb.created = new Date();
+
+  const ws = wb.addWorksheet('CATALOGO', {
+    views: [{ state: 'frozen', ySplit: 4, activeCell: 'A5' }],
+  });
+
+  ws.columns = [
+    { width: 20 }, // A: IDPRODUCTO
+    { width: 54 }, // B: DSC_PRODUCTO
+    { width: 12 }, // C: IDMEDIDA
+    { width: 16 }, // D: PRECIOMEX
+    { width: 12 }, // E: MONEDA
+  ];
+
+  ws.mergeCells('A1:E1');
+  const title = ws.getCell('A1');
+  title.value = 'CATÁLOGO MAESTRO DE PRODUCTOS — 00_MAESTROS / ControlÚtiles NISIRA';
+  title.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  title.fill = NAVY_FILL;
+  title.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ws.getRow(1).height = 28;
+
+  ws.mergeCells('A2:E2');
+  const note = ws.getCell('A2');
+  note.value =
+    'Guarda este archivo dentro de 00_MAESTROS/Catalogo_Utiles_NISIRA.xlsx. Conserva IDPRODUCTO como texto de 12 dígitos y PRECIOMEX con hasta 4 decimales.';
+  note.font = { name: 'Calibri', size: 9, italic: true, color: { argb: 'FF334155' } };
+  note.fill = HEADER_SUB_FILL;
+  note.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ws.getRow(2).height = 20;
+
+  ws.getRow(3).height = 8;
+
+  const headers = ['IDPRODUCTO', 'DSC_PRODUCTO', 'IDMEDIDA', 'PRECIOMEX', 'MONEDA'];
+  ws.getRow(4).height = 24;
+  headers.forEach((h, idx) => {
+    const cell = ws.getCell(4, idx + 1);
+    cell.value = h;
+    cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = EMERALD_FILL;
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    cell.border = THIN_BORDER;
+  });
+
+  const dataRows: Array<[string, string, string, number, 'USD' | 'PEN']> =
+    options.mode === 'PREFILL_CURRENT' && options.catalog && options.catalog.length > 0
+      ? options.catalog.map((p) => [
+          normalizeCodeString(p.idProducto),
+          p.dscProducto.trim(),
+          p.idMedida.trim().toUpperCase() || 'UND',
+          Number(p.precioMex.toFixed(4)),
+          p.precioMexCurrency,
+        ])
+      : [
+          ['252404100001', 'BOLIGRAFO TINTA SECA PUNTA FINA AZUL (EJEMPLO)', 'UND', 0.125, 'USD'],
+          ['252404100010', 'PAPEL BOND A4 75GR PAQUETE X 500 HOJAS (EJEMPLO)', 'PQT', 12.5, 'PEN'],
+          ['252404300010', 'ALCOHOL ETILICO 70% FRASCO X 1 LITRO (EJEMPLO)', 'FRA', 8.45, 'PEN'],
+        ];
+
+  const totalEditableRows = Math.max(dataRows.length + 150, 200);
+  for (let i = 0; i < totalEditableRows; i++) {
+    const r = 5 + i;
+    const row = ws.getRow(r);
+    row.height = 20;
+    const rec = dataRows[i];
+
+    const c1 = row.getCell(1);
+    const c2 = row.getCell(2);
+    const c3 = row.getCell(3);
+    const c4 = row.getCell(4);
+    const c5 = row.getCell(5);
+
+    c1.numFmt = '@';
+    c4.numFmt = '#,##0.0000';
+
+    if (rec) {
+      c1.value = rec[0];
+      c2.value = rec[1];
+      c3.value = rec[2];
+      c4.value = rec[3];
+      c5.value = rec[4];
+    }
+
+    c1.font = { name: 'Consolas', size: 10, color: { argb: 'FF0F2942' } };
+    c2.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+    c3.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF334155' } };
+    c4.font = { name: 'Consolas', size: 10, color: { argb: 'FF0F172A' } };
+    c5.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F766E' } };
+
+    c1.alignment = { vertical: 'middle', horizontal: 'center' };
+    c2.alignment = { vertical: 'middle', horizontal: 'left' };
+    c3.alignment = { vertical: 'middle', horizontal: 'center' };
+    c4.alignment = { vertical: 'middle', horizontal: 'right' };
+    c5.alignment = { vertical: 'middle', horizontal: 'center' };
+
+    [c1, c2, c3, c4, c5].forEach((c) => {
+      c.border = THIN_BORDER;
+      c.fill = rec && options.mode === 'EMPTY_WITH_EXAMPLES' ? INPUT_HIGHLIGHT_FILL : INPUT_FILL;
+    });
+
+    c5.dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: ['"USD,PEN"'],
+      showErrorMessage: true,
+      errorStyle: 'stop',
+      errorTitle: 'Moneda inválida',
+      error: 'Seleccione USD o PEN.',
+    };
+  }
+
+  addMasterInstructionsSheet(
+    wb,
+    'INSTRUCCIONES — PLANTILLA DE CATÁLOGO DE PRODUCTOS (00_MAESTROS)',
+    'Cómo llenar y guardar Catalogo_Utiles_NISIRA.xlsx para lectura automática en ControlÚtiles NISIRA',
+    [
+      ['Ubicación exacta', 'Guarda este archivo dentro de tu carpeta local: UTILES_OFICINA_2026/00_MAESTROS/Catalogo_Utiles_NISIRA.xlsx'],
+      ['IDPRODUCTO (12 dígitos)', 'Ingresa el código NISIRA completo como texto (ej. 252404100001). Los prefijos 2524041 se clasifican como Útiles de Oficina y 2524043 como Limpieza y Cómputo.'],
+      ['DSC_PRODUCTO e IDMEDIDA', 'Descripción clara del artículo y unidad de medida estándar (UND, PQT, CAJ, FRA, BLK, RLL, etc.). Los espacios sobrantes se limpian automáticamente.'],
+      ['PRECIOMEX y MONEDA', 'Precio unitario referencial con hasta 4 decimales (ej. 0.1250). Indica USD o PEN en la columna MONEDA; si es USD, la app lo convierte a PEN usando tu Tipo de Cambio configurado.'],
+      ['Filas de ejemplo', 'Si descargaste la plantilla limpia, sobrescribe o elimina las 3 filas amarillas de ejemplo con tus productos reales antes de vincular la carpeta.'],
+    ]
+  );
+
+  return wb.xlsx.writeBuffer();
+}
+
+/**
+ * Generates Master Excel #2 for 00_MAESTROS/Equivalencias_Consumidores.xlsx
+ * Columns match rootFolderScanner.ts parseMasterBuffer 1-to-1.
+ */
+export async function generateMasterEquivalencesTemplateWorkbook(
+  options: MasterEquivalencesTemplateOptions
+): Promise<ArrayBuffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'ControlÚtiles NISIRA';
+  wb.created = new Date();
+
+  const ws = wb.addWorksheet('EQUIVALENCIAS', {
+    views: [{ state: 'frozen', ySplit: 4, activeCell: 'A5' }],
+  });
+
+  ws.columns = [
+    { width: 14 }, // A: CULTIVO
+    { width: 19 }, // B: SEDE
+    { width: 24 }, // C: AREA
+    { width: 22 }, // D: COD_CONSUMIDOR_RQ
+    { width: 14 }, // E: ACTIVIDAD_RQ
+    { width: 24 }, // F: COD_CONSUMIDOR_COMPRA
+    { width: 22 }, // G: PARTIDA_PRESUPUESTAL
+    { width: 15 }, // H: COD_ACTIVIDAD
+    { width: 13 }, // I: COD_LABOR
+    { width: 15 }, // J: COD_PROYECTO
+    { width: 18 }, // K: OBSERVACIONES
+  ];
+
+  ws.mergeCells('A1:K1');
+  const title = ws.getCell('A1');
+  title.value = 'EQUIVALENCIAS DE CONSUMIDORES Y PARTIDAS NISIRA — 00_MAESTROS';
+  title.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  title.fill = NAVY_FILL;
+  title.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ws.getRow(1).height = 28;
+
+  ws.mergeCells('A2:K2');
+  const note = ws.getCell('A2');
+  note.value =
+    'Guarda este archivo en 00_MAESTROS/Equivalencias_Consumidores.xlsx. Usa AREA = * para aplicar a toda la sede, o un nombre de área exacto para excepciones (ej. ADM + Servicios Compartidos → ADMIN_ADM_UVA).';
+  note.font = { name: 'Calibri', size: 9, italic: true, color: { argb: 'FF334155' } };
+  note.fill = HEADER_SUB_FILL;
+  note.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ws.getRow(2).height = 20;
+
+  ws.getRow(3).height = 8;
+
+  const headers = [
+    'CULTIVO',
+    'SEDE',
+    'AREA',
+    'COD_CONSUMIDOR_RQ',
+    'ACTIVIDAD_RQ',
+    'COD_CONSUMIDOR_COMPRA',
+    'PARTIDA_PRESUPUESTAL',
+    'COD_ACTIVIDAD',
+    'COD_LABOR',
+    'COD_PROYECTO',
+    'OBSERVACIONES',
+  ];
+  ws.getRow(4).height = 26;
+  headers.forEach((h, idx) => {
+    const cell = ws.getCell(4, idx + 1);
+    cell.value = h;
+    cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = EMERALD_FILL;
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.border = THIN_BORDER;
+  });
+
+  type EqRow = [string, string, string, string, string, string, string, string, string, string, string];
+  const prefillRows: EqRow[] = [];
+  if (options.mode === 'PREFILL_CURRENT') {
+    for (const eq of options.equivalencesUva ?? []) {
+      prefillRows.push([
+        'UVA',
+        eq.sede,
+        eq.area || '*',
+        normalizeConsumerCode(eq.codConsumidorRq),
+        eq.actividadRq || '502',
+        normalizeConsumerCode(eq.codConsumidorCompra || eq.codConsumidorRq),
+        normalizeCodeString(eq.partidaPresupuestal || '2026270000000097'),
+        eq.codActividadCompra || '502',
+        eq.codLabor || '',
+        eq.codProyecto || '',
+        eq.observacionesCompra || 'NO',
+      ]);
+    }
+    for (const eq of options.equivalencesArandanos ?? []) {
+      prefillRows.push([
+        'ARANDANOS',
+        eq.sede,
+        eq.area || '*',
+        normalizeConsumerCode(eq.codConsumidorRq),
+        eq.actividadRq || '502',
+        normalizeConsumerCode(eq.codConsumidorCompra || eq.codConsumidorRq),
+        normalizeCodeString(eq.partidaPresupuestal || '2026270000000097'),
+        eq.codActividadCompra || '502',
+        eq.codLabor || '',
+        eq.codProyecto || '',
+        eq.observacionesCompra || 'NO',
+      ]);
+    }
+  }
+
+  const defaultBaseRows: EqRow[] = [
+    ...Object.entries(OFFICIAL_CONSUMERS_UVA).map(([sede, cons]): EqRow => [
+      'UVA',
+      sede,
+      '*',
+      cons,
+      '502',
+      cons,
+      '2026270000000097',
+      '502',
+      '',
+      '',
+      'NO',
+    ]),
+    ['UVA', 'ADM', 'Servicios Compartidos', 'ADMIN_ADM_UVA', '502', 'ADMIN_ADM_UVA', '2026270000000097', '502', '', '', 'NO'],
+    ...Object.entries(OFFICIAL_CONSUMERS_ARANDANOS).map(([sede, cons]): EqRow => [
+      'ARANDANOS',
+      sede,
+      '*',
+      cons,
+      '502',
+      cons,
+      '2026270000000097',
+      '502',
+      '',
+      '',
+      'NO',
+    ]),
+  ];
+
+  const dataRows = prefillRows.length > 0 ? prefillRows : defaultBaseRows;
+  const totalEditableRows = Math.max(dataRows.length + 80, 100);
+
+  for (let i = 0; i < totalEditableRows; i++) {
+    const r = 5 + i;
+    const row = ws.getRow(r);
+    row.height = 20;
+    const rec = dataRows[i];
+
+    for (let c = 1; c <= 11; c++) {
+      const cell = row.getCell(c);
+      if (c === 5 || c === 7 || c === 8) cell.numFmt = '@';
+      if (rec) cell.value = rec[c - 1];
+      cell.border = THIN_BORDER;
+      cell.fill = rec && options.mode === 'EMPTY_WITH_EXAMPLES' ? INPUT_HIGHLIGHT_FILL : INPUT_FILL;
+      cell.font =
+        c === 4 || c === 6 || c === 7
+          ? { name: 'Consolas', size: 9, color: { argb: 'FF0F2942' } }
+          : { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: c === 2 || c === 3 ? 'left' : 'center',
+      };
+    }
+
+    row.getCell(1).dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: ['"UVA,ARANDANOS"'],
+      showErrorMessage: true,
+      errorStyle: 'stop',
+      errorTitle: 'Cultivo inválido',
+      error: 'Seleccione UVA o ARANDANOS.',
+    };
+  }
+
+  addMasterInstructionsSheet(
+    wb,
+    'INSTRUCCIONES — PLANTILLA DE EQUIVALENCIAS NISIRA (00_MAESTROS)',
+    'Mapeo oficial de Cultivo + Sede + Área hacia Consumidores, Actividad y Partida Presupuestal NISIRA',
+    [
+      ['Ubicación exacta', 'Guarda este archivo dentro de tu carpeta local: UTILES_OFICINA_2026/00_MAESTROS/Equivalencias_Consumidores.xlsx'],
+      ['CULTIVO (UVA / ARANDANOS)', 'Define en qué cultivo se cargará cada regla de equivalencia. Permite mantener un solo archivo maestro para toda la operación.'],
+      ['SEDE y AREA (*)', 'Usa "*" en AREA para indicar que la regla aplica a toda la sede. Si un área específica usa otro consumidor (ej. ADM + Servicios Compartidos → ADMIN_ADM_UVA), agrega una fila con el nombre exacto del área.'],
+      ['Consumidores RQ y Compra', 'Los códigos de consumidor se normalizan automáticamente quitando espacios sobrantes y unificando separadores (ej. ADMIN_CP_CH).'],
+      ['PARTIDA_PRESUPUESTAL', 'Se guarda como texto de 16 dígitos (ej. 2026270000000097) para evitar que Excel redondee los últimos dígitos al exportar los TSV de Carga Masiva.'],
+    ]
+  );
+
+  return wb.xlsx.writeBuffer();
+}
+
+/**
+ * Generates Master Excel #3 for 00_MAESTROS/Presupuesto_Campana_<CAMPANA>.xlsx
+ * Columns match rootFolderScanner.ts parseMasterBuffer 1-to-1 for both Uva & Arándanos.
+ */
+export async function generateMasterBudgetTemplateWorkbook(
+  options: MasterBudgetTemplateOptions
+): Promise<ArrayBuffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'ControlÚtiles NISIRA';
+  wb.created = new Date();
+
+  const campana = normalizeCampaignCode(options.campana || '27_28');
+  const safeGerencias =
+    options.gerencias && options.gerencias.length > 0 ? options.gerencias : [...OFFICIAL_GERENCIAS];
+
+  // Hidden LISTAS sheet for clean Excel dropdowns
+  const wsListas = wb.addWorksheet('LISTAS', { state: 'hidden' });
+  wsListas.getCell('A1').value = 'CULTIVOS';
+  wsListas.getCell('A2').value = 'UVA';
+  wsListas.getCell('A3').value = 'ARANDANOS';
+  wsListas.getCell('B1').value = 'GERENCIAS';
+  safeGerencias.forEach((g, idx) => {
+    wsListas.getCell(`B${idx + 2}`).value = g;
+  });
+  const gerEndRow = safeGerencias.length + 1;
+
+  const ws = wb.addWorksheet('PRESUPUESTO', {
+    views: [{ state: 'frozen', ySplit: 4, activeCell: 'A5' }],
+  });
+
+  ws.columns = [
+    { width: 15 }, // A: CULTIVO
+    { width: 14 }, // B: CAMPANA
+    { width: 15 }, // C: GERENCIA
+    { width: 32 }, // D: AREA
+    { width: 18 }, // E: SEDE
+    { width: 19 }, // F: PRESUPUESTO_USD
+    { width: 19 }, // G: PRESUPUESTO_PEN
+  ];
+
+  ws.mergeCells('A1:G1');
+  const title = ws.getCell('A1');
+  title.value = `PRESUPUESTO ANUAL DE CAMPAÑA (${campana} · ABR → MAR) POR ÁREA Y CULTIVO — 00_MAESTROS`;
+  title.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  title.fill = NAVY_FILL;
+  title.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ws.getRow(1).height = 28;
+
+  ws.mergeCells('A2:G2');
+  const note = ws.getCell('A2');
+  note.value = `Guarda este archivo en 00_MAESTROS/Presupuesto_Campana_${campana}.xlsx. Llena PRESUPUESTO_USD (o deja USD vacío y llena PRESUPUESTO_PEN si presupuestaste en soles).`;
+  note.font = { name: 'Calibri', size: 9, italic: true, color: { argb: 'FF334155' } };
+  note.fill = HEADER_SUB_FILL;
+  note.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ws.getRow(2).height = 20;
+
+  ws.getRow(3).height = 8;
+
+  const headers = [
+    'CULTIVO',
+    'CAMPANA',
+    'GERENCIA',
+    'AREA',
+    'SEDE',
+    'PRESUPUESTO_USD',
+    'PRESUPUESTO_PEN',
+  ];
+  ws.getRow(4).height = 24;
+  headers.forEach((h, idx) => {
+    const cell = ws.getCell(4, idx + 1);
+    cell.value = h;
+    cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = EMERALD_FILL;
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    cell.border = THIN_BORDER;
+  });
+
+  type BudRow = [string, string, string, string, string, number | '', number | ''];
+  const prefillRows: BudRow[] = [];
+  if (options.mode === 'PREFILL_CURRENT') {
+    for (const b of options.budgetsUva ?? []) {
+      const hasUsd = b.presupuestoUsd !== undefined && b.presupuestoUsd > 0;
+      prefillRows.push([
+        'UVA',
+        b.periodo || campana,
+        b.gerencia || '',
+        b.area,
+        b.sede || '*',
+        hasUsd ? Number(b.presupuestoUsd!.toFixed(2)) : '',
+        hasUsd ? '' : Number(b.presupuestoPen.toFixed(2)),
+      ]);
+    }
+    for (const b of options.budgetsArandanos ?? []) {
+      const hasUsd = b.presupuestoUsd !== undefined && b.presupuestoUsd > 0;
+      prefillRows.push([
+        'ARANDANOS',
+        b.periodo || campana,
+        b.gerencia || '',
+        b.area,
+        b.sede || '*',
+        hasUsd ? Number(b.presupuestoUsd!.toFixed(2)) : '',
+        hasUsd ? '' : Number(b.presupuestoPen.toFixed(2)),
+      ]);
+    }
+  }
+
+  const exampleRows: BudRow[] = [
+    ['UVA', campana, 'GOMC', 'Empaque y Packing', '*', 3500, ''],
+    ['UVA', campana, 'GAF', 'Servicios Compartidos', '*', 2200, ''],
+    ['ARANDANOS', campana, 'GOA', 'Cosecha Campo', '*', 1800, ''],
+    ['ARANDANOS', campana, 'GOMC', 'Empaque Pisco', '*', 2400, ''],
+  ];
+
+  const dataRows = prefillRows.length > 0 ? prefillRows : exampleRows;
+  const totalEditableRows = Math.max(dataRows.length + 120, 150);
+
+  for (let i = 0; i < totalEditableRows; i++) {
+    const r = 5 + i;
+    const row = ws.getRow(r);
+    row.height = 20;
+    const rec = dataRows[i];
+
+    const c1 = row.getCell(1);
+    const c2 = row.getCell(2);
+    const c3 = row.getCell(3);
+    const c4 = row.getCell(4);
+    const c5 = row.getCell(5);
+    const c6 = row.getCell(6);
+    const c7 = row.getCell(7);
+
+    c2.numFmt = '@';
+    c6.numFmt = '#,##0.00';
+    c7.numFmt = '#,##0.00';
+
+    if (rec) {
+      c1.value = rec[0];
+      c2.value = rec[1];
+      c3.value = rec[2];
+      c4.value = rec[3];
+      c5.value = rec[4];
+      if (rec[5] !== '') c6.value = rec[5];
+      if (rec[6] !== '') c7.value = rec[6];
+    }
+
+    c1.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F2942' } };
+    c2.font = { name: 'Consolas', size: 10, color: { argb: 'FF334155' } };
+    c3.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF334155' } };
+    c4.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+    c5.font = { name: 'Calibri', size: 10, color: { argb: 'FF475569' } };
+    c6.font = { name: 'Consolas', size: 10, bold: true, color: { argb: 'FF0F766E' } };
+    c7.font = { name: 'Consolas', size: 10, color: { argb: 'FF0F172A' } };
+
+    c1.alignment = { vertical: 'middle', horizontal: 'center' };
+    c2.alignment = { vertical: 'middle', horizontal: 'center' };
+    c3.alignment = { vertical: 'middle', horizontal: 'center' };
+    c4.alignment = { vertical: 'middle', horizontal: 'left' };
+    c5.alignment = { vertical: 'middle', horizontal: 'center' };
+    c6.alignment = { vertical: 'middle', horizontal: 'right' };
+    c7.alignment = { vertical: 'middle', horizontal: 'right' };
+
+    [c1, c2, c3, c4, c5, c6, c7].forEach((c) => {
+      c.border = THIN_BORDER;
+      c.fill = rec && options.mode === 'EMPTY_WITH_EXAMPLES' ? INPUT_HIGHLIGHT_FILL : INPUT_FILL;
+    });
+
+    c1.dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: ['LISTAS!$A$2:$A$3'],
+      showErrorMessage: true,
+      errorStyle: 'stop',
+      errorTitle: 'Cultivo inválido',
+      error: 'Seleccione UVA o ARANDANOS.',
+    };
+    c3.dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: [`LISTAS!$B$2:$B$${gerEndRow}`],
+      showErrorMessage: true,
+      errorStyle: 'information',
+      errorTitle: 'Gerencia sugerida',
+      error: 'Puede elegir una gerencia oficial o escribir otra personalizada.',
+    };
+  }
+
+  addMasterInstructionsSheet(
+    wb,
+    `INSTRUCCIONES — PLANTILLA DE PRESUPUESTO DE CAMPAÑA (${campana})`,
+    'Cómo estructurar tu presupuesto anual (Abril → Marzo) por Área y Cultivo para ControlÚtiles NISIRA',
+    [
+      ['Ubicación exacta', `Guarda este archivo dentro de tu carpeta local: UTILES_OFICINA_2026/00_MAESTROS/Presupuesto_Campana_${campana}.xlsx`],
+      ['CULTIVO (UVA / ARANDANOS)', 'Un solo archivo concentra el presupuesto de Uva y Arándanos. La app los separa automáticamente en sus respectivos tableros al escanear 00_MAESTROS/.'],
+      ['CAMPANA (Abr → Mar)', `Usa formato YY_YY (ej. ${campana} para Abril 20${campana.slice(0, 2)} a Marzo 20${campana.slice(3, 5)}). También soporta periodos mensuales YYYY-MM si deseas controlar un mes puntual.`],
+      ['GERENCIA, AREA y SEDE', 'Cada fila registra también el Área en tu maestro de áreas del cultivo correspondiente. Usa "*" en SEDE para presupuesto consolidado de toda el área.'],
+      ['PRESUPUESTO_USD vs PEN', 'Si presupuestaste en dólares, llena PRESUPUESTO_USD (deja PEN vacío y la app lo convertirá con tu Tipo de Cambio). Si presupuestaste en soles, deja USD vacío y llena PRESUPUESTO_PEN.'],
+    ]
+  );
+
+  return wb.xlsx.writeBuffer();
+}
+

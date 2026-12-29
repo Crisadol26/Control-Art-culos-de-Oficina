@@ -56,7 +56,12 @@ import {
   RealStockEntry,
   RequestLine,
 } from './types';
-import { generateOfficialTemplateWorkbook } from '../services/templateGenerator';
+import {
+  generateMasterBudgetTemplateWorkbook,
+  generateMasterCatalogTemplateWorkbook,
+  generateMasterEquivalencesTemplateWorkbook,
+  generateOfficialTemplateWorkbook,
+} from '../services/templateGenerator';
 import {
   parseOcBufferWithMapping,
   parseRealStockBufferWithMapping,
@@ -1127,6 +1132,120 @@ test('RQ files are absorbed strictly as quantity movements (retiro/consumo) igno
   assert.equal(scan.ocLinesUva[1].precioUnitarioPen, 1207.83);
   assert.equal(scan.ocLinesUva[1].codConsumidor, 'ADMIN_CP_CH');
 });
+
+test('3-Excel 00_MAESTROS templates (Catalogo, Equivalencias, Presupuesto) generate valid workbooks and round-trip cleanly via scanRootFolderBuffers', async () => {
+  const { scanRootFolderBuffers } = await import('../services/rootFolderScanner');
+  const { getDefaultSettingsForCrop } = await import('./seedData');
+
+  // 1. EMPTY_WITH_EXAMPLES mode round-trip
+  const catBuf = await generateMasterCatalogTemplateWorkbook({ mode: 'EMPTY_WITH_EXAMPLES' });
+  const eqBuf = await generateMasterEquivalencesTemplateWorkbook({ mode: 'EMPTY_WITH_EXAMPLES' });
+  const budBuf = await generateMasterBudgetTemplateWorkbook({
+    mode: 'EMPTY_WITH_EXAMPLES',
+    campana: '27_28',
+    gerencias: [...OFFICIAL_GERENCIAS],
+  });
+
+  // Verify INSTRUCCIONES tab exists in all 3 and will NOT pollute parsed data
+  const wbCat = new ExcelJS.Workbook();
+  await wbCat.xlsx.load(catBuf);
+  assert.ok(wbCat.worksheets.some((w) => w.name === 'CATALOGO'));
+  assert.ok(wbCat.worksheets.some((w) => w.name === 'INSTRUCCIONES'));
+
+  const scanExamples = scanRootFolderBuffers({
+    rootFolderName: 'UTILES_OFICINA_2027',
+    entries: [
+      {
+        relativePath: '00_MAESTROS/Catalogo_Utiles_NISIRA.xlsx',
+        fileName: 'Catalogo_Utiles_NISIRA.xlsx',
+        fileSize: catBuf.byteLength,
+        lastModified: 1800001001,
+        buffer: catBuf,
+      },
+      {
+        relativePath: '00_MAESTROS/Equivalencias_Consumidores.xlsx',
+        fileName: 'Equivalencias_Consumidores.xlsx',
+        fileSize: eqBuf.byteLength,
+        lastModified: 1800001002,
+        buffer: eqBuf,
+      },
+      {
+        relativePath: '00_MAESTROS/Presupuesto_Campana_27_28.xlsx',
+        fileName: 'Presupuesto_Campana_27_28.xlsx',
+        fileSize: budBuf.byteLength,
+        lastModified: 1800001003,
+        buffer: budBuf,
+      },
+    ],
+    existingCatalog: [],
+    existingRequests: [],
+    existingRootSignatures: new Set<string>(),
+    existingOcSignatures: new Set<string>(),
+    settings: getDefaultSettingsForCrop('UVA'),
+  });
+
+  assert.equal(scanExamples.newProcessedFiles.length, 3);
+  assert.equal(scanExamples.catalogItems.length, 3);
+  assert.equal(scanExamples.catalogItems[0].idProducto, '252404100001');
+  assert.equal(scanExamples.catalogItems[0].precioMex, 0.125);
+  assert.ok(scanExamples.equivalencesUva.length >= 10);
+  assert.ok(scanExamples.equivalencesArandanos.length >= 2);
+  assert.equal(
+    scanExamples.equivalencesUva.find((e) => e.sede === 'ADM' && e.area === 'Servicios Compartidos')
+      ?.codConsumidorRq,
+    'ADMIN_ADM_UVA'
+  );
+  assert.equal(scanExamples.equivalencesUva[0].partidaPresupuestal, '2026270000000097');
+  assert.equal(scanExamples.budgetsUva.length, 2);
+  assert.equal(scanExamples.budgetsArandanos.length, 2);
+  assert.equal(scanExamples.budgetsUva[0].periodo, '27_28');
+  assert.equal(scanExamples.budgetsUva[0].presupuestoUsd, 3500);
+  assert.equal(scanExamples.budgetsArandanos[0].periodo, '27_28');
+
+  // 2. PREFILL_CURRENT mode round-trip with PEN-only & USD budgets
+  const prefillBudBuf = await generateMasterBudgetTemplateWorkbook({
+    mode: 'PREFILL_CURRENT',
+    campana: '26_27',
+    budgetsUva: [
+      ...SEED_BUDGETS_UVA,
+      {
+        id: 'pen-only-1',
+        periodo: '26_27',
+        tipoPeriodo: 'ANUAL',
+        sede: '*',
+        gerencia: 'GAF',
+        area: 'Área Soles',
+        presupuestoPen: 1500,
+      },
+    ],
+    budgetsArandanos: SEED_BUDGETS_ARANDANOS,
+  });
+
+  const scanPrefill = scanRootFolderBuffers({
+    rootFolderName: 'UTILES_OFICINA_2026',
+    entries: [
+      {
+        relativePath: '00_MAESTROS/Presupuesto_Campana_26_27.xlsx',
+        fileName: 'Presupuesto_Campana_26_27.xlsx',
+        fileSize: prefillBudBuf.byteLength,
+        lastModified: 1800001009,
+        buffer: prefillBudBuf,
+      },
+    ],
+    existingCatalog: [],
+    existingRequests: [],
+    existingRootSignatures: new Set<string>(),
+    existingOcSignatures: new Set<string>(),
+    settings: getDefaultSettingsForCrop('UVA'),
+  });
+
+  assert.equal(scanPrefill.budgetsUva.length, SEED_BUDGETS_UVA.length + 1);
+  assert.equal(scanPrefill.budgetsArandanos.length, SEED_BUDGETS_ARANDANOS.length);
+  const penOnly = scanPrefill.budgetsUva.find((b) => b.area === 'Área Soles')!;
+  assert.equal(penOnly.presupuestoPen, 1500);
+  assert.equal(penOnly.presupuestoUsd, undefined);
+});
+
 
 
 

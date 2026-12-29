@@ -158,6 +158,10 @@ interface AppContextValue {
     catalog: CatalogProduct[];
     areasUva: AreaMaster[];
     areasArandanos: AreaMaster[];
+    budgetsUva: AreaBudget[];
+    budgetsArandanos: AreaBudget[];
+    equivalencesUva: NisiraEquivalence[];
+    equivalencesArandanos: NisiraEquivalence[];
     allRequests: RequestLine[];
     allRootSignatures: Set<string>;
     allOcSignatures: Set<string>;
@@ -653,6 +657,10 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           catalog: [],
           areasUva: [],
           areasArandanos: [],
+          budgetsUva: [],
+          budgetsArandanos: [],
+          equivalencesUva: [],
+          equivalencesArandanos: [],
           allRequests: [],
           allRootSignatures: new Set<string>(),
           allOcSignatures: new Set<string>(),
@@ -670,6 +678,10 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           catalog: Array.from(catMap.values()),
           areasUva: uvaDemo.areas,
           areasArandanos: araDemo.areas,
+          budgetsUva: uvaDemo.budgets,
+          budgetsArandanos: araDemo.budgets,
+          equivalencesUva: uvaDemo.equivalences,
+          equivalencesArandanos: araDemo.equivalences,
           allRequests: [...uvaDemo.requests, ...araDemo.requests],
           allRootSignatures: new Set<string>(),
           allOcSignatures: new Set<string>(),
@@ -693,6 +705,10 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         catalog: Array.from(catMap.values()),
         areasUva: uvaDb.areas,
         areasArandanos: araDb.areas,
+        budgetsUva: uvaDb.budgets,
+        budgetsArandanos: araDb.budgets,
+        equivalencesUva: uvaDb.equivalences,
+        equivalencesArandanos: araDb.equivalences,
         allRequests: [...uvaDb.requests, ...araDb.requests],
         allRootSignatures,
         allOcSignatures,
