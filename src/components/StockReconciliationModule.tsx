@@ -12,6 +12,7 @@ import { useAppStore } from '../context/AppStore';
 import {
   buildCsvSemicolonWithBom,
   computeStockReconciliation,
+  formatDatePe,
   formatNumber,
   StockReconciliationStatus,
 } from '../core/calculations';
@@ -23,9 +24,11 @@ import { ConfirmModal, EmptyStateBox, SectionHeader, StockStatusLabel } from './
 
 const REAL_MAPPING_FIELDS: Array<{ key: keyof RealStockColumnMapping; label: string; required?: boolean }> = [
   { key: 'codigoProducto', label: 'CODIGO_PRODUCTO (12 dígitos)', required: true },
-  { key: 'cantidadReal', label: 'CANTIDAD_REAL', required: true },
+  { key: 'cantidadReal', label: 'CANTIDAD / RETIRO RQ', required: true },
   { key: 'descripcion', label: 'DESCRIPCION (Opcional)' },
   { key: 'fecha', label: 'FECHA' },
+  { key: 'codConsumidor', label: 'CONSUMIDOR (Normalizado)' },
+  { key: 'nroRq', label: 'NRO_RQ (Opcional)' },
   { key: 'sede', label: 'SEDE / ALMACÉN (Opcional)' },
 ];
 
@@ -45,6 +48,7 @@ export const StockReconciliationModule: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<StockReconciliationStatus | 'ALL'>('ALL');
+  const [activeSubTab, setActiveSubTab] = useState<'RECONCILIACION' | 'MOVIMIENTOS_RQ'>('RECONCILIACION');
   const [showMapper, setShowMapper] = useState(false);
   const [detectedHeaders, setDetectedHeaders] = useState<string[]>([]);
   const [draftMapping, setDraftMapping] = useState<RealStockColumnMapping>(settings.realStockMapping);
@@ -104,10 +108,16 @@ export const StockReconciliationModule: React.FC = () => {
         notify('No se encontraron registros válidos con el mapeo actual. Revisa el Asistente de Mapeo.', 'warning');
         return;
       }
-      await setRealStock(entries, `Importación Real de Almacén (${file.name})`);
-      notify(`${entries.length} registro(s) de Real de Almacén cargados.`, 'success');
+      await setRealStock(entries, `Importación RQ / Real de Almacén (${file.name})`);
+      const rqCount = entries.filter((item) => item.tipoMovimiento === 'RQ_RETIRO').length;
+      notify(
+        rqCount > 0
+          ? `${entries.length} movimiento(s) RQ de cantidades (retiro/consumo) cargados sin alterar precios.`
+          : `${entries.length} registro(s) de Real de Almacén cargados.`,
+        'success'
+      );
     } catch (err) {
-      notify(`Error al leer archivo Real: ${err instanceof Error ? err.message : 'Formato inválido'}`, 'error');
+      notify(`Error al leer archivo RQ / Real: ${err instanceof Error ? err.message : 'Formato inválido'}`, 'error');
     } finally {
       e.target.value = '';
     }
@@ -172,8 +182,8 @@ export const StockReconciliationModule: React.FC = () => {
   return (
     <div className="space-y-6">
       <SectionHeader
-        title="Conciliación de Stock Pendiente (Órdenes − Real)"
-        subtitle="Controla la diferencia exacta Stock Pendiente = Σ Órdenes de Compra (OC) − Real de Almacén para seguimiento gerencial."
+        title="Conciliación de Stock Pendiente (OC − RQ / Real)"
+        subtitle="Controla Stock Pendiente = Σ Órdenes de Compra (OC) − Real / Retiros RQ. Los Requerimientos (RQ) se absorben solo como movimiento de cantidades (retiro/consumo); las OC son la fuente oficial de precios y compras."
         actions={
           <>
             <button
@@ -185,7 +195,7 @@ export const StockReconciliationModule: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               <Settings2 className="h-3.5 w-3.5" />
-              Mapeo archivo Real
+              Mapeo archivo RQ / Real
             </button>
             <input
               ref={fileInputRef}
@@ -200,7 +210,7 @@ export const StockReconciliationModule: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#173b5c] whitespace-nowrap shrink-0"
             >
               <Upload className="h-3.5 w-3.5" />
-              Cargar Real de Almacén (.xlsx / .csv)
+              Cargar RQ / Real (.xlsx / .csv)
             </button>
             {hasData && (
               <button
@@ -333,7 +343,7 @@ export const StockReconciliationModule: React.FC = () => {
                 </label>
                 {detectedHeaders.length > 0 ? (
                   <select
-                    value={draftMapping[field.key]}
+                    value={draftMapping[field.key] ?? ''}
                     onChange={(e) =>
                       setDraftMapping((p) => ({ ...p, [field.key]: e.target.value }))
                     }
@@ -349,7 +359,7 @@ export const StockReconciliationModule: React.FC = () => {
                 ) : (
                   <input
                     type="text"
-                    value={draftMapping[field.key]}
+                    value={draftMapping[field.key] ?? ''}
                     onChange={(e) =>
                       setDraftMapping((p) => ({ ...p, [field.key]: e.target.value }))
                     }
@@ -420,6 +430,26 @@ export const StockReconciliationModule: React.FC = () => {
         <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
             <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex rounded-md bg-slate-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => setActiveSubTab('RECONCILIACION')}
+                  className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                    activeSubTab === 'RECONCILIACION' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                  }`}
+                >
+                  Conciliación OC − Real ({reconciledRows.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveSubTab('MOVIMIENTOS_RQ')}
+                  className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                    activeSubTab === 'MOVIMIENTOS_RQ' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                  }`}
+                >
+                  Movimientos RQ / Real ({realStock.length})
+                </button>
+              </div>
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
                 <input
@@ -427,20 +457,22 @@ export const StockReconciliationModule: React.FC = () => {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Buscar código o producto..."
-                  className="w-60 rounded-md border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
+                  className="w-56 rounded-md border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
                 />
               </div>
-              <select
-                aria-label="Filtrar por estado de stock"
-                value={filterStatus}
-                onChange={(e) => setFilterStatus(e.target.value as StockReconciliationStatus | 'ALL')}
-                className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-              >
-                <option value="ALL">Todos los estados</option>
-                <option value="PENDIENTE">Pendiente (&gt; 0)</option>
-                <option value="COMPLETO">Completo (= 0)</option>
-                <option value="SOBRE_RECIBIDO">Sobre-recibido / Revisar (&lt; 0)</option>
-              </select>
+              {activeSubTab === 'RECONCILIACION' && (
+                <select
+                  aria-label="Filtrar por estado de stock"
+                  value={filterStatus}
+                  onChange={(e) => setFilterStatus(e.target.value as StockReconciliationStatus | 'ALL')}
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="ALL">Todos los estados</option>
+                  <option value="PENDIENTE">Pendiente (&gt; 0)</option>
+                  <option value="COMPLETO">Completo (= 0)</option>
+                  <option value="SOBRE_RECIBIDO">Sobre-recibido / Revisar (&lt; 0)</option>
+                </select>
+              )}
             </div>
 
             <div className="flex items-center gap-3 text-xs">
@@ -461,66 +493,124 @@ export const StockReconciliationModule: React.FC = () => {
                   className="inline-flex items-center gap-1 text-red-700 hover:text-red-900 font-medium"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  Limpiar Real cargado
+                  Limpiar RQ / Real cargado
                 </button>
               )}
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="min-w-full text-xs" data-testid="stock-reconciliation-table">
-              <thead className="bg-slate-50 border-b border-slate-200 text-left text-slate-600">
-                <tr>
-                  <th className="py-2.5 pl-4 pr-3 font-semibold">Código</th>
-                  <th className="py-2.5 px-3 font-semibold">Producto</th>
-                  <th className="py-2.5 px-3 font-semibold">U.M.</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Total Solicitado</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">RQ Almacén</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Ordenado (OC)</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Real Cargado</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Pendiente (OC − Real)</th>
-                  <th className="py-2.5 pl-3 pr-4 font-semibold text-right">Estado</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {reconciledRows.map((r) => (
-                  <tr key={r.codigo} className="hover:bg-slate-50">
-                    <td className="py-2.5 pl-4 pr-3 font-mono-num text-slate-700">{r.codigo}</td>
-                    <td className="py-2.5 px-3 font-medium text-slate-900 max-w-[260px] truncate" title={r.producto}>
-                      {r.producto}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-600">{r.um}</td>
-                    <td className="py-2.5 px-3 text-right font-mono-num text-slate-600">
-                      {formatNumber(r.totalSolicitado)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono-num text-slate-600">
-                      {formatNumber(r.totalRqAlmacen)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-slate-900">
-                      {formatNumber(r.totalOrdenadoOc)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-teal-800">
-                      {formatNumber(r.realCargado)}
-                    </td>
-                    <td
-                      className={`py-2.5 px-3 text-right font-mono-num font-bold ${
-                        r.pendienteOcMenosReal > 0
-                          ? 'text-amber-700'
-                          : r.pendienteOcMenosReal < 0
-                            ? 'text-red-700'
-                            : 'text-emerald-700'
-                      }`}
-                    >
-                      {formatNumber(r.pendienteOcMenosReal)}
-                    </td>
-                    <td className="py-2.5 pl-3 pr-4 text-right">
-                      <StockStatusLabel status={r.estado} />
-                    </td>
+          {activeSubTab === 'RECONCILIACION' ? (
+            <div className="overflow-x-auto">
+              <table className="min-w-full text-xs" data-testid="stock-reconciliation-table">
+                <thead className="bg-slate-50 border-b border-slate-200 text-left text-slate-600">
+                  <tr>
+                    <th className="py-2.5 pl-4 pr-3 font-semibold">Código</th>
+                    <th className="py-2.5 px-3 font-semibold">Producto</th>
+                    <th className="py-2.5 px-3 font-semibold">U.M.</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Total Solicitado</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">RQ Almacén</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Ordenado (OC)</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Real / Retiro RQ</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Pendiente (OC − Real)</th>
+                    <th className="py-2.5 pl-3 pr-4 font-semibold text-right">Estado</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {reconciledRows.map((r) => (
+                    <tr key={r.codigo} className="hover:bg-slate-50">
+                      <td className="py-2.5 pl-4 pr-3 font-mono-num text-slate-700">{r.codigo}</td>
+                      <td className="py-2.5 px-3 font-medium text-slate-900 max-w-[260px] truncate" title={r.producto}>
+                        {r.producto}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600">{r.um}</td>
+                      <td className="py-2.5 px-3 text-right font-mono-num text-slate-600">
+                        {formatNumber(r.totalSolicitado)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono-num text-slate-600">
+                        {formatNumber(r.totalRqAlmacen)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-slate-900">
+                        {formatNumber(r.totalOrdenadoOc)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-teal-800">
+                        {formatNumber(r.realCargado)}
+                      </td>
+                      <td
+                        className={`py-2.5 px-3 text-right font-mono-num font-bold ${
+                          r.pendienteOcMenosReal > 0
+                            ? 'text-amber-700'
+                            : r.pendienteOcMenosReal < 0
+                              ? 'text-red-700'
+                              : 'text-emerald-700'
+                        }`}
+                      >
+                        {formatNumber(r.pendienteOcMenosReal)}
+                      </td>
+                      <td className="py-2.5 pl-3 pr-4 text-right">
+                        <StockStatusLabel status={r.estado} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="min-w-full text-xs" data-testid="rq-movements-table">
+                <thead className="bg-slate-50 border-b border-slate-200 text-left text-slate-600">
+                  <tr>
+                    <th className="py-2.5 pl-4 pr-3 font-semibold">Fecha · Tipo</th>
+                    <th className="py-2.5 px-3 font-semibold">Nro RQ / Ref.</th>
+                    <th className="py-2.5 px-3 font-semibold">Consumidor</th>
+                    <th className="py-2.5 px-3 font-semibold">Código / Producto</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Cantidad (Retiro/Consumo)</th>
+                    <th className="py-2.5 pl-3 pr-4 font-semibold">Archivo</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {realStock
+                    .filter((item) => {
+                      const q = search.trim().toLowerCase();
+                      if (!q) return true;
+                      return `${item.codigoProducto} ${item.descripcion} ${item.codConsumidor ?? ''} ${item.nroRq ?? ''}`
+                        .toLowerCase()
+                        .includes(q);
+                    })
+                    .map((item) => (
+                      <tr key={item.id} className="hover:bg-slate-50">
+                        <td className="py-2.5 pl-4 pr-3 whitespace-nowrap">
+                          <div className="font-mono-num text-slate-900">{formatDatePe(item.fecha)}</div>
+                          <div className="text-[10px] font-medium text-teal-800">
+                            {item.tipoMovimiento === 'RQ_RETIRO' ? 'RQ Retiro/Consumo' : 'Real Almacén'}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono-num text-slate-700 whitespace-nowrap">
+                          {item.nroRq || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono-num font-medium text-slate-800 whitespace-nowrap">
+                          {item.codConsumidor || item.sede || '—'}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-mono-num text-[11px] text-slate-500">{item.codigoProducto}</div>
+                          <div className="font-medium text-slate-900">{item.descripcion || '—'}</div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-teal-800">
+                          {formatNumber(item.cantidadReal)}
+                        </td>
+                        <td className="py-2.5 pl-3 pr-4 text-slate-500 max-w-[200px] truncate">{item.archivoOrigen}</td>
+                      </tr>
+                    ))}
+                  {realStock.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-slate-500">
+                        Sin movimientos RQ ni registros reales cargados aún.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

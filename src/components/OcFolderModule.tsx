@@ -1,5 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowRight,
   Calculator,
   CheckCircle2,
   FolderOpen,
@@ -15,7 +17,9 @@ import {
   formatDatePe,
   formatNumber,
   formatPen,
-  formatUsd,
+  formatUnitPricePen,
+  formatUnitPriceUsd,
+  normalizeCodeString,
   PriceRecalcResult,
 } from '../core/calculations';
 import { buildSampleOcLines } from '../core/seedData';
@@ -47,18 +51,25 @@ const OC_MAPPING_FIELDS: Array<{ key: keyof OcColumnMapping; label: string; requ
 export const OcFolderModule: React.FC = () => {
   const {
     activeCrop,
+    catalog,
     ocFiles,
     ocLines,
     priceHistory,
     settings,
     ocDirHandle,
     setOcDirHandle,
+    setActiveModule,
     updateSettings,
     appendOcData,
     clearOcData,
     runPriceRecalculation,
     notify,
   } = useAppStore();
+
+  const pendingCatalogCodes = useMemo(
+    () => new Set(catalog.filter((c) => c.pendienteRevisionCatalogo).map((c) => normalizeCodeString(c.idProducto))),
+    [catalog]
+  );
 
   const [showMapper, setShowMapper] = useState(false);
   const [detectedHeaders, setDetectedHeaders] = useState<string[]>([]);
@@ -118,12 +129,14 @@ export const OcFolderModule: React.FC = () => {
         return;
       }
 
-      await appendOcData(newFiles, newLines);
+      const res = await appendOcData(newFiles, newLines);
       notify(
         `Sincronización completada: ${newFiles.length} archivo(s) nuevos · ${newLines.length} líneas de OC importadas${
-          skipped > 0 ? ` (${skipped} ya procesados omitidos)` : ''
-        }.`,
-        'success'
+          res.autoCreatedCatalogCount > 0
+            ? ` · ${res.autoCreatedCatalogCount} código(s) creados como "Pendiente de revisar en catálogo"`
+            : ''
+        }${skipped > 0 ? ` (${skipped} ya procesados omitidos)` : ''}.`,
+        res.autoCreatedCatalogCount > 0 ? 'warning' : 'success'
       );
     } catch (err) {
       notify(`Error leyendo OC: ${err instanceof Error ? err.message : 'Formato inválido'}`, 'error');
@@ -312,12 +325,12 @@ export const OcFolderModule: React.FC = () => {
           </div>
         </div>
 
-        {/* Rule & Currency Normalization Strip */}
+        {/* Rule, IGV 18% & Currency Normalization Strip */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 text-xs">
           <div className="flex flex-wrap items-center gap-4">
             <div className="flex items-center gap-1.5">
               <label htmlFor="oc-rule" className="font-medium text-slate-700">
-                Regla cuando hay varias OC por código:
+                Regla OC:
               </label>
               <select
                 id="oc-rule"
@@ -332,9 +345,43 @@ export const OcFolderModule: React.FC = () => {
                 <option value="CONSUMER_PERIOD">Por Cod.Consumidor + Periodo</option>
               </select>
             </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium text-slate-700">Control IGV ({settings.igvPct}%):</span>
+              <div className="inline-flex rounded-md bg-slate-100 p-0.5">
+                <button
+                  type="button"
+                  data-testid="oc-igv-without"
+                  onClick={async () => {
+                    if (!settings.normalizarConIgv) return;
+                    await updateSettings({ normalizarConIgv: false }, 'Normalización OC sin IGV (valor venta)');
+                    notify('OC normalizadas sin IGV (valor venta) con hasta 4 decimales.', 'info');
+                  }}
+                  className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    !settings.normalizarConIgv ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Sin IGV (valor venta)
+                </button>
+                <button
+                  type="button"
+                  data-testid="oc-igv-with"
+                  onClick={async () => {
+                    if (settings.normalizarConIgv) return;
+                    await updateSettings({ normalizarConIgv: true }, `Normalización OC con IGV (+${settings.igvPct}%)`);
+                    notify(`Control IGV activo: se suma +${settings.igvPct}% a reportes OC que vengan sin IGV.`, 'success');
+                  }}
+                  className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    settings.normalizarConIgv ? 'bg-teal-700 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Con IGV (+{settings.igvPct}% si viene sin IGV)
+                </button>
+              </div>
+            </div>
+
             <span className="text-slate-600 font-mono-num">
-              TC USD→PEN: <strong>S/ {settings.tipoCambioUsdPen.toFixed(2)}</strong> · IGV:{' '}
-              <strong>{settings.igvPct}%</strong> ({settings.normalizarConIgv ? 'Con IGV' : 'Valor venta sin IGV'})
+              TC: <strong>S/ {settings.tipoCambioUsdPen.toFixed(2)}</strong>
             </span>
           </div>
 
@@ -350,6 +397,31 @@ export const OcFolderModule: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Pending Catalog Review Banner */}
+      {pendingCatalogCodes.size > 0 && (
+        <div
+          data-testid="oc-pending-catalog-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50/70 px-4 py-3 text-xs text-amber-950"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0" />
+            <span>
+              Se detectaron <strong>{pendingCatalogCodes.size}</strong> código(s) de OC que no figuraban en{' '}
+              <span className="font-mono-num">CATALOGO_PRODUCTOS</span> y se crearon automáticamente como{' '}
+              <strong>&ldquo;Pendiente de revisar en catálogo&rdquo;</strong> sin descartarlos.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveModule('maestros')}
+            className="inline-flex items-center gap-1 rounded-md bg-amber-800 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-900 whitespace-nowrap"
+          >
+            Revisar en Catálogo
+            <ArrowRight className="h-3 w-3" />
+          </button>
+        </div>
+      )}
 
       {/* Column Mapping Wizard */}
       {showMapper && (
@@ -502,43 +574,57 @@ export const OcFolderModule: React.FC = () => {
 
           {activeSubTab === 'LINES' && (
             <div className="overflow-x-auto">
-              <table className="min-w-full text-xs">
+              <table className="min-w-full text-xs" data-testid="oc-lines-table">
                 <thead className="bg-slate-50 border-b border-slate-200 text-left text-slate-600">
                   <tr>
                     <th className="py-2.5 pl-4 pr-3 font-semibold">Nro OC · Fecha</th>
+                    <th className="py-2.5 px-3 font-semibold">Consumidor</th>
                     <th className="py-2.5 px-3 font-semibold">Proveedor</th>
                     <th className="py-2.5 px-3 font-semibold">Código / Producto</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Cantidad</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">Precio Orig.</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">P. Unitario Orig.</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Normalizado (PEN)</th>
                     <th className="py-2.5 pl-3 pr-4 font-semibold">Archivo</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {ocLines.map((l) => (
-                    <tr key={l.id} className="hover:bg-slate-50">
-                      <td className="py-2.5 pl-4 pr-3 whitespace-nowrap">
-                        <div className="font-mono-num font-semibold text-slate-900">{l.nroOc}</div>
-                        <div className="text-[11px] text-slate-500">{formatDatePe(l.fechaOc)}</div>
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-700">{l.proveedor}</td>
-                      <td className="py-2.5 px-3">
-                        <div className="font-mono-num text-[11px] text-slate-500">{l.codigoProducto} · {l.um}</div>
-                        <div className="font-medium text-slate-900">{l.descripcion}</div>
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono-num font-semibold">{formatNumber(l.cantidad)}</td>
-                      <td className="py-2.5 px-3 text-right font-mono-num text-slate-700">
-                        {l.moneda === 'USD' ? formatUsd(l.precioUnitarioOriginal) : formatPen(l.precioUnitarioOriginal)}
-                        <div className="text-[10px] text-slate-400">
-                          {l.moneda} · {l.igvIncluido ? 'Inc. IGV' : 'Sin IGV'}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-teal-800">
-                        {formatPen(l.precioUnitarioPen)}
-                      </td>
-                      <td className="py-2.5 pl-3 pr-4 text-slate-500 max-w-[180px] truncate">{l.archivoOrigen}</td>
-                    </tr>
-                  ))}
+                  {ocLines.map((l) => {
+                    const isPendingCat = pendingCatalogCodes.has(normalizeCodeString(l.codigoProducto));
+                    return (
+                      <tr key={l.id} className={isPendingCat ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'hover:bg-slate-50'}>
+                        <td className="py-2.5 pl-4 pr-3 whitespace-nowrap">
+                          <div className="font-mono-num font-semibold text-slate-900">{l.nroOc}</div>
+                          <div className="text-[11px] text-slate-500">{formatDatePe(l.fechaOc)}</div>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono-num text-[11px] font-medium text-slate-700 whitespace-nowrap">
+                          {l.codConsumidor || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-700">{l.proveedor}</td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-mono-num text-[11px] text-slate-500">{l.codigoProducto} · {l.um}</div>
+                          <div className="font-medium text-slate-900">{l.descripcion || '—'}</div>
+                          {isPendingCat && (
+                            <div className="text-[10px] font-semibold text-amber-800 mt-0.5">
+                              Pendiente de revisar en catálogo
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono-num font-semibold">{formatNumber(l.cantidad)}</td>
+                        <td className="py-2.5 px-3 text-right font-mono-num text-slate-700 whitespace-nowrap">
+                          {l.moneda === 'USD'
+                            ? formatUnitPriceUsd(l.precioUnitarioOriginal)
+                            : formatUnitPricePen(l.precioUnitarioOriginal)}
+                          <div className="text-[10px] text-slate-400">
+                            {l.moneda} · {l.igvIncluido ? 'Inc. IGV' : 'Sin IGV'}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-teal-800 whitespace-nowrap">
+                          {formatUnitPricePen(l.precioUnitarioPen)}
+                        </td>
+                        <td className="py-2.5 pl-3 pr-4 text-slate-500 max-w-[180px] truncate">{l.archivoOrigen}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -565,10 +651,10 @@ export const OcFolderModule: React.FC = () => {
                         <div className="font-medium text-slate-900">{h.producto}</div>
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono-num text-slate-600">
-                        {formatPen(h.precioPresupuestadoAnteriorPen)}
+                        {formatUnitPricePen(h.precioPresupuestadoAnteriorPen)}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-slate-900">
-                        {formatPen(h.precioRealOcPen)}
+                        {formatUnitPricePen(h.precioRealOcPen)}
                       </td>
                       <td
                         className={`py-2.5 px-3 text-right font-mono-num font-semibold ${
@@ -576,7 +662,7 @@ export const OcFolderModule: React.FC = () => {
                         }`}
                       >
                         {h.variacionPen > 0 ? '+' : ''}
-                        {formatPen(h.variacionPen)} ({h.variacionPct > 0 ? '+' : ''}
+                        {formatUnitPricePen(h.variacionPen)} ({h.variacionPct > 0 ? '+' : ''}
                         {h.variacionPct.toFixed(1)}%)
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
@@ -683,10 +769,10 @@ export const OcFolderModule: React.FC = () => {
                             <div className="font-medium text-slate-900">{imp.producto}</div>
                           </td>
                           <td className="py-2 px-3 text-right font-mono-num text-slate-600">
-                            {formatPen(imp.precioAntesPen)}
+                            {formatUnitPricePen(imp.precioAntesPen)}
                           </td>
                           <td className="py-2 px-3 text-right font-mono-num font-semibold text-slate-900">
-                            {formatPen(imp.precioDespuesPen)}
+                            {formatUnitPricePen(imp.precioDespuesPen)}
                           </td>
                           <td className="py-2 px-3 text-right font-mono-num">{imp.unidadesAfectadas}</td>
                           <td

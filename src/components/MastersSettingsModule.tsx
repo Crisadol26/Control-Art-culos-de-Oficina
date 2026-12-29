@@ -18,6 +18,7 @@ import {
   classifyProductFamily,
   formatDatePe,
   formatPen,
+  formatUnitPricePen,
   normalizeCodeString,
   parseBulkProductsText,
 } from '../core/calculations';
@@ -57,6 +58,7 @@ export const MastersSettingsModule: React.FC = () => {
 
   const [subTab, setSubTab] = useState<MasterSubTab>('CATALOGO');
   const [search, setSearch] = useState('');
+  const [onlyPendingCatalog, setOnlyPendingCatalog] = useState(false);
   const [onlyPendingAreas, setOnlyPendingAreas] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
@@ -111,6 +113,11 @@ export const MastersSettingsModule: React.FC = () => {
   // New custom Sede/Gerencia
   const [newSedeText, setNewSedeText] = useState('');
   const [newGerenciaText, setNewGerenciaText] = useState('');
+
+  const pendingCatalogCount = useMemo(
+    () => catalog.filter((c) => c.pendienteRevisionCatalogo).length,
+    [catalog]
+  );
 
   const pendingAreasCount = useMemo(() => areas.filter((a) => !a.resuelto).length, [areas]);
 
@@ -193,9 +200,12 @@ export const MastersSettingsModule: React.FC = () => {
 
   const filteredCatalog = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return catalog;
-    return catalog.filter((c) => `${c.idProducto} ${c.dscProducto} ${c.idMedida}`.toLowerCase().includes(q));
-  }, [catalog, search]);
+    return catalog.filter((c) => {
+      if (onlyPendingCatalog && !c.pendienteRevisionCatalogo) return false;
+      if (q && !`${c.idProducto} ${c.dscProducto} ${c.idMedida}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [catalog, search, onlyPendingCatalog]);
 
   const filteredAreas = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -221,21 +231,50 @@ export const MastersSettingsModule: React.FC = () => {
     }
     const precioPen =
       newProd.precioMexCurrency === 'USD'
-        ? Number((precioMex * settings.tipoCambioUsdPen).toFixed(2))
-        : Number(precioMex.toFixed(2));
+        ? Number((precioMex * settings.tipoCambioUsdPen).toFixed(4))
+        : Number(precioMex.toFixed(4));
     const created: CatalogProduct = {
       idProducto: id,
       dscProducto: desc,
       idMedida: newProd.idMedida.trim().toUpperCase() || 'UND',
-      precioMex,
+      precioMex: Number(precioMex.toFixed(4)),
       precioMexCurrency: newProd.precioMexCurrency,
       precioPresupuestadoPen: precioPen,
       familia: classifyProductFamily(id),
       activo: true,
+      pendienteRevisionCatalogo: false,
+      origenCatalogo: 'MAESTRO',
     };
     await setCatalog([created, ...catalog], `Alta de producto ${id}`);
     setNewProd({ idProducto: '', dscProducto: '', idMedida: 'UND', precioMex: '1.00', precioMexCurrency: settings.precioMexDefaultCurrency });
     notify(`Producto ${id} agregado al catálogo.`, 'success');
+  };
+
+  const handleApproveCatalogProduct = async (idProducto: string) => {
+    await setCatalog(
+      catalog.map((c) =>
+        c.idProducto === idProducto
+          ? { ...c, pendienteRevisionCatalogo: false, origenCatalogo: 'MAESTRO' }
+          : c
+      ),
+      `Aprobación en catálogo del producto ${idProducto}`
+    );
+    notify(`Producto ${idProducto} aprobado en el catálogo maestro.`, 'success');
+  };
+
+  const handleApproveAllPendingCatalog = async () => {
+    const count = catalog.filter((c) => c.pendienteRevisionCatalogo).length;
+    if (count === 0) return;
+    await setCatalog(
+      catalog.map((c) =>
+        c.pendienteRevisionCatalogo
+          ? { ...c, pendienteRevisionCatalogo: false, origenCatalogo: 'MAESTRO' }
+          : c
+      ),
+      `Aprobación masiva de ${count} producto(s) OC en catálogo`
+    );
+    setOnlyPendingCatalog(false);
+    notify(`${count} producto(s) aprobados e incorporados oficialmente al catálogo.`, 'success');
   };
 
   const handleRecalcCatalogPenFromMex = async () => {
@@ -244,8 +283,8 @@ export const MastersSettingsModule: React.FC = () => {
       ...p,
       precioPresupuestadoPen:
         p.precioMexCurrency === 'USD'
-          ? Number((p.precioMex * tc).toFixed(2))
-          : Number(p.precioMex.toFixed(2)),
+          ? Number((p.precioMex * tc).toFixed(4))
+          : Number(p.precioMex.toFixed(4)),
     }));
     await setCatalog(next, `Recálculo de precios presupuestados PEN con TC ${tc.toFixed(2)}`);
     notify(`Precios presupuestados en S/ recalculados para ${next.length} productos (TC: ${tc.toFixed(2)}).`, 'success');
@@ -309,7 +348,8 @@ export const MastersSettingsModule: React.FC = () => {
               subTab === 'CATALOGO' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
             }`}
           >
-            Catálogo ({catalog.length})
+            Catálogo ({catalog.length}
+            {pendingCatalogCount > 0 ? ` · ${pendingCatalogCount} por revisar` : ''})
           </button>
           <button
             type="button"
@@ -428,7 +468,7 @@ export const MastersSettingsModule: React.FC = () => {
                 <div className="flex gap-1">
                   <input
                     type="number"
-                    step="0.01"
+                    step="0.0001"
                     min="0"
                     value={newProd.precioMex}
                     onChange={(e) => setNewProd((p) => ({ ...p, precioMex: e.target.value }))}
@@ -681,9 +721,41 @@ export const MastersSettingsModule: React.FC = () => {
             </div>
           )}
 
+          {pendingCatalogCount > 0 && (
+            <div
+              data-testid="catalog-pending-review-bar"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50/70 px-4 py-3 text-xs text-amber-950"
+            >
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-amber-900">
+                  <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0" />
+                  {pendingCatalogCount} producto(s) creados desde OC como &ldquo;Pendiente de revisar en catálogo&rdquo;
+                </span>
+                <label className="inline-flex items-center gap-1.5 text-amber-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="filter-pending-catalog"
+                    checked={onlyPendingCatalog}
+                    onChange={(e) => setOnlyPendingCatalog(e.target.checked)}
+                    className="rounded border-amber-400"
+                  />
+                  Mostrar solo pendientes de revisar ({pendingCatalogCount})
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={handleApproveAllPendingCatalog}
+                className="inline-flex items-center gap-1 rounded-md bg-teal-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Aprobar todos en catálogo
+              </button>
+            </div>
+          )}
+
           <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
             <div className="overflow-x-auto max-h-[520px]">
-              <table className="min-w-full text-xs">
+              <table className="min-w-full text-xs" data-testid="catalog-master-table">
                 <thead className="bg-slate-50 sticky top-0 border-b border-slate-200 text-left text-slate-600">
                   <tr>
                     <th className="py-2.5 pl-4 pr-3 font-semibold">IDPRODUCTO</th>
@@ -693,20 +765,31 @@ export const MastersSettingsModule: React.FC = () => {
                     <th className="py-2.5 px-3 font-semibold text-right">PRECIOMEX</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Presup. (S/)</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Último OC (S/)</th>
-                    <th className="py-2.5 pl-3 pr-4 font-semibold text-right">Quitar</th>
+                    <th className="py-2.5 pl-3 pr-4 font-semibold text-right">Acción</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredCatalog.map((p) => (
-                    <tr key={p.idProducto} className="hover:bg-slate-50">
+                    <tr
+                      key={p.idProducto}
+                      className={p.pendienteRevisionCatalogo ? 'bg-amber-50/50 hover:bg-amber-50' : 'hover:bg-slate-50'}
+                    >
                       <td className="py-2 pl-4 pr-3 font-mono-num text-slate-700">{p.idProducto}</td>
-                      <td className="py-2 px-3 font-medium text-slate-900">{p.dscProducto}</td>
+                      <td className="py-2 px-3">
+                        <div className="font-medium text-slate-900">{p.dscProducto}</div>
+                        {p.pendienteRevisionCatalogo && (
+                          <div className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-800 mt-0.5">
+                            <AlertTriangle className="h-3 w-3 shrink-0" />
+                            Pendiente de revisar en catálogo {p.lastOcNumber ? `· ${p.lastOcNumber}` : ''}
+                          </div>
+                        )}
+                      </td>
                       <td className="py-2 px-3 text-slate-600">{p.idMedida}</td>
                       <td className="py-2 px-3 text-slate-500 text-[11px]">{PRODUCT_FAMILY_LABELS[p.familia]}</td>
                       <td className="py-1.5 px-3 text-right whitespace-nowrap">
                         <input
                           type="number"
-                          step="0.01"
+                          step="0.0001"
                           value={p.precioMex}
                           aria-label={`PRECIOMEX de ${p.idProducto}`}
                           onChange={(e) => {
@@ -716,7 +799,7 @@ export const MastersSettingsModule: React.FC = () => {
                               catalog.map((c) => (c.idProducto === p.idProducto ? { ...c, precioMex: val } : c))
                             );
                           }}
-                          className="w-16 rounded border border-slate-200 px-1.5 py-0.5 text-right font-mono-num text-xs"
+                          className="w-20 rounded border border-slate-200 px-1.5 py-0.5 text-right font-mono-num text-xs"
                         />
                         <select
                           aria-label={`Moneda PRECIOMEX de ${p.idProducto}`}
@@ -736,7 +819,7 @@ export const MastersSettingsModule: React.FC = () => {
                       <td className="py-1.5 px-3 text-right">
                         <input
                           type="number"
-                          step="0.01"
+                          step="0.0001"
                           value={p.precioPresupuestadoPen}
                           aria-label={`Precio presupuestado PEN de ${p.idProducto}`}
                           onChange={(e) => {
@@ -748,26 +831,38 @@ export const MastersSettingsModule: React.FC = () => {
                               )
                             );
                           }}
-                          className="w-20 rounded border border-slate-200 px-1.5 py-0.5 text-right font-mono-num text-xs"
+                          className="w-24 rounded border border-slate-200 px-1.5 py-0.5 text-right font-mono-num text-xs"
                         />
                       </td>
-                      <td className="py-2 px-3 text-right font-mono-num text-teal-800">
-                        {p.precioRealOcPen !== undefined ? formatPen(p.precioRealOcPen) : '—'}
+                      <td className="py-2 px-3 text-right font-mono-num text-teal-800 whitespace-nowrap">
+                        {p.precioRealOcPen !== undefined ? formatUnitPricePen(p.precioRealOcPen) : '—'}
                       </td>
-                      <td className="py-2 pl-3 pr-4 text-right">
-                        <button
-                          type="button"
-                          aria-label={`Eliminar producto ${p.idProducto}`}
-                          onClick={() =>
-                            void setCatalog(
-                              catalog.filter((c) => c.idProducto !== p.idProducto),
-                              `Eliminación producto ${p.idProducto}`
-                            )
-                          }
-                          className="text-slate-400 hover:text-red-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                      <td className="py-2 pl-3 pr-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2">
+                          {p.pendienteRevisionCatalogo && (
+                            <button
+                              type="button"
+                              aria-label={`Aprobar producto ${p.idProducto} en catálogo`}
+                              onClick={() => void handleApproveCatalogProduct(p.idProducto)}
+                              className="rounded bg-teal-700 px-2 py-1 text-[11px] font-medium text-white hover:bg-teal-800"
+                            >
+                              Aprobar
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={`Eliminar producto ${p.idProducto}`}
+                            onClick={() =>
+                              void setCatalog(
+                                catalog.filter((c) => c.idProducto !== p.idProducto),
+                                `Eliminación producto ${p.idProducto}`
+                              )
+                            }
+                            className="text-slate-400 hover:text-red-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}

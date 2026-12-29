@@ -136,6 +136,10 @@ export interface CatalogProduct {
   lastOcDate?: string;
   familia: ProductFamily;
   activo: boolean;
+  /** True when code was discovered in an OC and does not yet exist in official CATALOGO_PRODUCTOS */
+  pendienteRevisionCatalogo?: boolean;
+  /** Tracks whether product came from official master catalog or auto-created from an OC */
+  origenCatalogo?: 'MAESTRO' | 'OC_AUTO';
 }
 
 export interface AreaMaster {
@@ -268,6 +272,8 @@ export interface RealStockColumnMapping {
   cantidadReal: string;
   fecha: string;
   sede: string;
+  codConsumidor?: string;
+  nroRq?: string;
 }
 
 export interface ProcessedOcFile {
@@ -350,6 +356,13 @@ export interface RealStockEntry {
   cantidadReal: number;
   fecha: string; // YYYY-MM-DD
   sede?: string;
+  /** Normalized NISIRA consumer code (e.g. ADMIN_CP_CH) */
+  codConsumidor?: string;
+  /** Requerimiento number when absorbed from 02_REQUERIMIENTOS_RQ or RQ report */
+  nroRq?: string;
+  /** Distinguishes RQ withdrawal/consumption movements from general warehouse real stock */
+  tipoMovimiento?: 'RQ_RETIRO' | 'REAL_ALMACEN';
+  pedidoCarpeta?: string;
   archivoOrigen: string;
   importedAt: string;
 }

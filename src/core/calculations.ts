@@ -192,25 +192,94 @@ export function classifyProductFamily(idProducto: string): ProductFamily {
   return 'OTROS';
 }
 
+/**
+ * Normalizes a NISIRA consumer code by trimming, removing diacritics, uppercasing,
+ * and unifying whitespace / separators (spaces, hyphens, slashes, multiple underscores) into single `_`.
+ * Example: "ADMIN CP CH" / "ADMIN CP_CH" / " admin  cp-ch " -> "ADMIN_CP_CH"
+ */
+export function normalizeConsumerCode(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  return String(raw)
+    .trim()
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\s\-/.]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+/**
+ * Parses numeric values from Excel/CSV/ERP strings, preserving up to full floating precision (4+ decimals)
+ * and resolving ambiguous thousands separators such as "1.207.83" -> 1207.83, "1.207.8355" -> 1207.8355,
+ * "1,207.83" -> 1207.83, "1.207,83" -> 1207.83.
+ */
 export function parseNumericValue(raw: unknown): number {
   if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
   if (raw === null || raw === undefined) return 0;
   let str = String(raw).trim();
   if (!str) return 0;
-  // Strip currency symbols and spaces
-  str = str.replace(/S\/\.?/gi, '').replace(/\$/g, '').replace(/\s+/g, '');
-  // Handle European/Peruvian comma decimal if no dot or comma comes after dot
-  if (str.includes(',') && str.includes('.')) {
+  // Strip currency prefixes/symbols and internal spaces
+  str = str
+    .replace(/US\$/gi, '')
+    .replace(/S\/\.?/gi, '')
+    .replace(/\b(PEN|USD)\b/gi, '')
+    .replace(/\$/g, '')
+    .replace(/\s+/g, '');
+  if (!str) return 0;
+
+  // Handle accounting parentheses like (120.50)
+  let negative = false;
+  if (str.startsWith('(') && str.endsWith(')')) {
+    negative = true;
+    str = str.slice(1, -1);
+  } else if (str.startsWith('-')) {
+    negative = true;
+    str = str.slice(1);
+  } else if (str.startsWith('+')) {
+    str = str.slice(1);
+  }
+
+  const hasComma = str.includes(',');
+  const hasDot = str.includes('.');
+
+  if (hasComma && hasDot) {
+    // Whichever appears last is the decimal separator
     if (str.lastIndexOf(',') > str.lastIndexOf('.')) {
-      str = str.replace(/\./g, '').replace(',', '.');
+      str = str.replace(/\./g, '').replace(/,/g, '.');
     } else {
       str = str.replace(/,/g, '');
     }
-  } else if (str.includes(',')) {
-    str = str.replace(',', '.');
+  } else if (hasDot) {
+    const parts = str.split('.');
+    if (parts.length > 2) {
+      // Multiple dots: e.g. "1.207.83" -> 1207.83, "1.207.8355" -> 1207.8355, "1.200.500" -> 1200500
+      const last = parts[parts.length - 1];
+      const allMidThree = parts.slice(1, -1).every((p) => p.length === 3);
+      if (allMidThree && last.length === 3) {
+        str = parts.join('');
+      } else {
+        str = `${parts.slice(0, -1).join('')}.${last}`;
+      }
+    }
+  } else if (hasComma) {
+    const parts = str.split(',');
+    if (parts.length > 2) {
+      const last = parts[parts.length - 1];
+      const allMidThree = parts.slice(1, -1).every((p) => p.length === 3);
+      if (allMidThree && last.length === 3) {
+        str = parts.join('');
+      } else {
+        str = `${parts.slice(0, -1).join('')}.${last}`;
+      }
+    } else {
+      str = str.replace(',', '.');
+    }
   }
+
   const parsed = Number(str);
-  return Number.isFinite(parsed) ? parsed : 0;
+  if (!Number.isFinite(parsed)) return 0;
+  return negative ? -parsed : parsed;
 }
 
 export function formatPen(value: number): string {
@@ -229,6 +298,32 @@ export function formatUsd(value: number): string {
   const absFormatted = Math.abs(safe).toLocaleString('es-PE', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
+  });
+  return `${sign}$ ${absFormatted}`;
+}
+
+/**
+ * Formats a unit price in PEN preserving 2 to 4 decimal places (e.g. S/ 0.1234, S/ 1,207.83).
+ */
+export function formatUnitPricePen(value: number): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  const sign = safe < 0 ? '-' : '';
+  const absFormatted = Math.abs(safe).toLocaleString('es-PE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 4,
+  });
+  return `${sign}S/ ${absFormatted}`;
+}
+
+/**
+ * Formats a unit price in USD preserving 2 to 4 decimal places (e.g. $ 0.1234, $ 1,207.83).
+ */
+export function formatUnitPriceUsd(value: number): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  const sign = safe < 0 ? '-' : '';
+  const absFormatted = Math.abs(safe).toLocaleString('es-PE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 4,
   });
   return `${sign}$ ${absFormatted}`;
 }
@@ -330,6 +425,86 @@ export function normalizeUnitPricePen(params: {
   return Number(pricePen.toFixed(4));
 }
 
+/**
+ * Re-normalizes all OC lines in PEN according to current TC and IGV 18% settings,
+ * preserving up to 4 decimal places on unit prices.
+ */
+export function renormalizeOcLines(params: {
+  ocLines: PurchaseOrderLine[];
+  settings: Pick<AppSettings, 'tipoCambioUsdPen' | 'normalizarConIgv' | 'igvPct'>;
+}): PurchaseOrderLine[] {
+  const { ocLines, settings } = params;
+  return ocLines.map((line) => ({
+    ...line,
+    codConsumidor: line.codConsumidor ? normalizeConsumerCode(line.codConsumidor) || undefined : undefined,
+    precioUnitarioOriginal: Number(line.precioUnitarioOriginal.toFixed(4)),
+    precioUnitarioPen: normalizeUnitPricePen({
+      unitPrice: line.precioUnitarioOriginal,
+      currency: line.moneda,
+      exchangeRate: settings.tipoCambioUsdPen,
+      igvIncluded: line.igvIncluido,
+      targetWithIgv: settings.normalizarConIgv,
+      igvPct: settings.igvPct,
+    }),
+    tipoCambioUsado: settings.tipoCambioUsdPen,
+  }));
+}
+
+/**
+ * Ensures every product code present in absorbed OC lines exists in the Catalog.
+ * Unknown codes are NEVER discarded — they are automatically created with
+ * `pendienteRevisionCatalogo: true` and `origenCatalogo: 'OC_AUTO'` so the user
+ * can review and approve them in Maestros -> Catálogo.
+ */
+export function ensureOcProductsInCatalog(params: {
+  catalog: CatalogProduct[];
+  ocLines: PurchaseOrderLine[];
+}): { updatedCatalog: CatalogProduct[]; createdProducts: CatalogProduct[] } {
+  const { catalog, ocLines } = params;
+  const existingCodes = new Set(catalog.map((c) => normalizeCodeString(c.idProducto)));
+  const latestByUnknownCode = new Map<string, PurchaseOrderLine>();
+
+  for (const line of ocLines) {
+    const code = normalizeCodeString(line.codigoProducto);
+    if (!code || existingCodes.has(code)) continue;
+    const prev = latestByUnknownCode.get(code);
+    if (!prev) {
+      latestByUnknownCode.set(code, line);
+    } else {
+      const cmp = line.fechaOc.localeCompare(prev.fechaOc);
+      if (cmp > 0 || (cmp === 0 && line.nroOc.localeCompare(prev.nroOc) > 0)) {
+        latestByUnknownCode.set(code, line);
+      }
+    }
+  }
+
+  const createdProducts: CatalogProduct[] = [];
+  for (const [code, line] of latestByUnknownCode.entries()) {
+    const unitPen = Number(line.precioUnitarioPen.toFixed(4));
+    const unitOrig = Number(line.precioUnitarioOriginal.toFixed(4));
+    createdProducts.push({
+      idProducto: code,
+      dscProducto: (line.descripcion || `PRODUCTO OC ${code}`).trim().replace(/\s+/g, ' '),
+      idMedida: (line.um || 'UND').trim().toUpperCase() || 'UND',
+      precioMex: unitOrig,
+      precioMexCurrency: line.moneda,
+      precioPresupuestadoPen: unitPen,
+      precioRealOcPen: unitPen,
+      lastOcNumber: line.nroOc,
+      lastOcDate: line.fechaOc,
+      familia: classifyProductFamily(code),
+      activo: true,
+      pendienteRevisionCatalogo: true,
+      origenCatalogo: 'OC_AUTO',
+    });
+  }
+
+  return {
+    updatedCatalog: createdProducts.length > 0 ? [...createdProducts, ...catalog] : catalog,
+    createdProducts,
+  };
+}
+
 export interface ResolvedOcPrice {
   precioRealOcPen: number;
   nroOc: string;
@@ -339,7 +514,8 @@ export interface ResolvedOcPrice {
 }
 
 /**
- * Resolves the applicable real OC price in PEN for a product according to the configured rule.
+ * Resolves the applicable real OC price in PEN for a product according to the configured rule,
+ * preserving up to 4 decimal places.
  */
 export function resolveOcPrice(params: {
   codigoProducto: string;
@@ -360,8 +536,10 @@ export function resolveOcPrice(params: {
     });
 
   if (params.rule === 'CONSUMER_PERIOD') {
+    const targetConsumer = normalizeConsumerCode(params.codConsumidor);
     const narrow = matching.filter((l) => {
-      const consumerOk = !params.codConsumidor || !l.codConsumidor || l.codConsumidor.toUpperCase() === params.codConsumidor.toUpperCase();
+      const lineConsumer = normalizeConsumerCode(l.codConsumidor);
+      const consumerOk = !targetConsumer || !lineConsumer || lineConsumer === targetConsumer;
       const areaOk = !params.area || !l.area || l.area.toUpperCase() === params.area.toUpperCase();
       const periodOk = !params.periodo || !l.periodo || l.periodo === params.periodo;
       return (consumerOk || areaOk) && periodOk;
@@ -369,7 +547,7 @@ export function resolveOcPrice(params: {
     const source = narrow.length > 0 ? narrow : matching;
     const latest = sortByDateDesc(source)[0];
     return {
-      precioRealOcPen: Number(latest.precioUnitarioPen.toFixed(2)),
+      precioRealOcPen: Number(latest.precioUnitarioPen.toFixed(4)),
       nroOc: latest.nroOc,
       fechaOc: latest.fechaOc,
       proveedor: latest.proveedor,
@@ -387,7 +565,7 @@ export function resolveOcPrice(params: {
     }
     const latest = sortByDateDesc(matching)[0];
     return {
-      precioRealOcPen: Number((sumQty > 0 ? sumVal / sumQty : latest.precioUnitarioPen).toFixed(2)),
+      precioRealOcPen: Number((sumQty > 0 ? sumVal / sumQty : latest.precioUnitarioPen).toFixed(4)),
       nroOc: latest.nroOc,
       fechaOc: latest.fechaOc,
       proveedor: latest.proveedor,
@@ -398,7 +576,7 @@ export function resolveOcPrice(params: {
   // Default: LAST_OC
   const latest = sortByDateDesc(matching)[0];
   return {
-    precioRealOcPen: Number(latest.precioUnitarioPen.toFixed(2)),
+    precioRealOcPen: Number(latest.precioUnitarioPen.toFixed(4)),
     nroOc: latest.nroOc,
     fechaOc: latest.fechaOc,
     proveedor: latest.proveedor,
@@ -422,6 +600,7 @@ export interface PriceRecalcImpactItem {
 export interface PriceRecalcResult {
   updatedRequests: RequestLine[];
   updatedCatalog: CatalogProduct[];
+  autoCreatedCatalogProducts: CatalogProduct[];
   impacts: PriceRecalcImpactItem[];
   totalImpactoPen: number;
   areaImpacts: Array<{ area: string; sede: string; impactoPen: number }>;
@@ -486,7 +665,7 @@ export function recalculatePricesFromOcs(params: {
           producto: req.producto,
           precioAntesPen: req.precioPresupuestadoPen,
           precioDespuesPen: nextPrice,
-          variacionUnitariaPen: Number(deltaUnit.toFixed(2)),
+          variacionUnitariaPen: Number(deltaUnit.toFixed(4)),
           variacionPct: varPct,
           unidadesAfectadas: req.cantidad,
           impactoTotalPen: impactTotalFromBudget,
@@ -517,7 +696,10 @@ export function recalculatePricesFromOcs(params: {
     };
   });
 
-  const updatedCatalog = catalog.map((prod) => {
+  // First ensure unknown OC codes are created as "Pendiente de revisar en catálogo" (never discarded)
+  const ensured = ensureOcProductsInCatalog({ catalog, ocLines });
+
+  const updatedCatalog = ensured.updatedCatalog.map((prod) => {
     const resolved = resolveOcPrice({
       codigoProducto: prod.idProducto,
       ocLines,
@@ -543,6 +725,7 @@ export function recalculatePricesFromOcs(params: {
   return {
     updatedRequests,
     updatedCatalog,
+    autoCreatedCatalogProducts: ensured.createdProducts,
     impacts,
     totalImpactoPen,
     areaImpacts,
@@ -1589,7 +1772,7 @@ export function getSettingsDefaultCurrencyPrice(
 ): number {
   const tc = settings.tipoCambioUsdPen > 0 ? settings.tipoCambioUsdPen : 3.75;
   const price = product.precioMexCurrency === 'USD' ? product.precioMex * tc : product.precioMex;
-  return Number(price.toFixed(2));
+  return Number(price.toFixed(4));
 }
 
 export interface BulkProductCandidate {
@@ -1678,7 +1861,7 @@ export function parseBulkProductsText(params: {
     const idProducto = normalizeCodeString(cols[0] ?? '');
     const dscProducto = (cols[1] ?? '').trim().replace(/\s+/g, ' ');
     const idMedida = (cols[2] ?? '').trim().toUpperCase() || 'UND';
-    const precioMex = cols[3] !== undefined && cols[3] !== '' ? parseNumericValue(cols[3]) : 0;
+    const precioMex = cols[3] !== undefined && cols[3] !== '' ? Number(parseNumericValue(cols[3]).toFixed(4)) : 0;
     const rawCur = (cols[4] ?? '').trim().toUpperCase();
     const precioMexCurrency: CurrencyCode =
       rawCur === 'PEN' || rawCur === 'S/' || rawCur === 'SOLES'
@@ -1689,8 +1872,8 @@ export function parseBulkProductsText(params: {
 
     const precioPresupuestadoPen =
       precioMexCurrency === 'USD'
-        ? Number((precioMex * tc).toFixed(2))
-        : Number(precioMex.toFixed(2));
+        ? Number((precioMex * tc).toFixed(4))
+        : Number(precioMex.toFixed(4));
 
     let error: string | undefined;
     if (!idProducto) {
@@ -1745,6 +1928,8 @@ export function mergeCatalogProducts(params: {
             cand.precioMex > 0 ? cand.precioPresupuestadoPen : prev.precioPresupuestadoPen,
           familia: cand.familia,
           activo: true,
+          pendienteRevisionCatalogo: false,
+          origenCatalogo: 'MAESTRO',
         });
         updatedCount++;
       } else {
@@ -1760,6 +1945,8 @@ export function mergeCatalogProducts(params: {
         precioPresupuestadoPen: cand.precioPresupuestadoPen,
         familia: cand.familia,
         activo: true,
+        pendienteRevisionCatalogo: false,
+        origenCatalogo: 'MAESTRO',
       });
       addedCount++;
     }

@@ -11,6 +11,7 @@ import {
   ProcessedOcFile,
   ProcessedRootFile,
   PurchaseOrderLine,
+  RealStockEntry,
   RequestLine,
   RootFolderCategory,
 } from '../core/types';
@@ -22,6 +23,7 @@ import {
   detectPeriodoTipo,
   normalizeCampaignCode,
   normalizeCodeString,
+  normalizeConsumerCode,
   normalizeToIsoDate,
   normalizeUnitPricePen,
   parseNumericValue,
@@ -172,6 +174,16 @@ function extractSheetRowsWithSmartHeader(ws: XLSX.WorkSheet): {
     'CONSUMIDOR',
     'COD CONSUMIDOR',
     'GERENCIA',
+    'CANTIDAD',
+    'P UNITARIO',
+    'PRECIO UNITARIO',
+    'PRECIO',
+    'NRO OC',
+    'ORDEN DE COMPRA',
+    'PROVEEDOR',
+    'MONEDA',
+    'NRO RQ',
+    'REQUERIMIENTO',
   ];
 
   let bestRowIdx = 0;
@@ -258,6 +270,9 @@ export interface RootFolderScanResult {
   // Discovered requests
   requestsUva: RequestLine[];
   requestsArandanos: RequestLine[];
+  // Discovered RQ quantity movements (retiro / consumo — never alters prices)
+  realStockUva: RealStockEntry[];
+  realStockArandanos: RealStockEntry[];
   // Discovered OC files & lines
   ocFilesUva: ProcessedOcFile[];
   ocLinesUva: PurchaseOrderLine[];
@@ -359,7 +374,7 @@ function parseMasterBuffer(params: {
         if (!idProducto || !dscProducto) continue;
 
         const idMedida = String(umKey ? obj[umKey] ?? 'UND' : 'UND').trim().toUpperCase() || 'UND';
-        const precioMex = parseNumericValue(priceKey ? obj[priceKey] : 0);
+        const precioMex = Number(parseNumericValue(priceKey ? obj[priceKey] : 0).toFixed(4));
         const rawCur = normAscii(String(curKey ? obj[curKey] ?? '' : ''));
         const precioMexCurrency: CurrencyCode =
           rawCur === 'PEN' || rawCur.includes('SOL')
@@ -368,7 +383,7 @@ function parseMasterBuffer(params: {
               ? 'USD'
               : settings.precioMexDefaultCurrency;
         const precioPresupuestadoPen =
-          precioMexCurrency === 'USD' ? Number((precioMex * tc).toFixed(2)) : Number(precioMex.toFixed(2));
+          precioMexCurrency === 'USD' ? Number((precioMex * tc).toFixed(4)) : Number(precioMex.toFixed(4));
 
         catalogMap.set(idProducto, {
           idProducto,
@@ -379,6 +394,8 @@ function parseMasterBuffer(params: {
           precioPresupuestadoPen,
           familia: classifyProductFamily(idProducto),
           activo: true,
+          pendienteRevisionCatalogo: false,
+          origenCatalogo: 'MAESTRO',
         });
       }
       if (catalogMap.size > 0) summaryParts.push(`${catalogMap.size} prod. catálogo`);
@@ -482,9 +499,9 @@ function parseMasterBuffer(params: {
       let eqCount = 0;
       rows.forEach((obj, idx) => {
         const sede = String(sedeKey ? obj[sedeKey] ?? '' : '').trim().toUpperCase();
-        const consRq = String(consRqKey ? obj[consRqKey] ?? '' : '').trim();
+        const consRq = normalizeConsumerCode(consRqKey ? obj[consRqKey] ?? '' : '');
         if (!sede || !consRq) return;
-        const consCompra = String(consCompraKey ? obj[consCompraKey] || consRq : consRq).trim();
+        const consCompra = normalizeConsumerCode(consCompraKey ? obj[consCompraKey] || consRq : consRq) || consRq;
         const area = String(areaKey ? obj[areaKey] || '*' : '*').trim() || '*';
         const crop = inferCropFromContext(
           cultivoKey ? obj[cultivoKey] : '',
@@ -558,10 +575,10 @@ function parseOcBufferSmart(params: {
 
   const pickVal = (obj: Record<string, unknown>, mappedKey: string, fallbacks: string[]): unknown => {
     const normMapped = normHeader(mappedKey);
-    if (normMapped && obj[normMapped] !== undefined && obj[normMapped] !== '') return obj[normMapped];
+    if (normMapped && obj[normMapped] !== undefined && String(obj[normMapped]).trim() !== '') return obj[normMapped];
     for (const fb of fallbacks) {
       const k = normHeader(fb);
-      if (obj[k] !== undefined && obj[k] !== '') return obj[k];
+      if (obj[k] !== undefined && String(obj[k]).trim() !== '') return obj[k];
     }
     return '';
   };
@@ -569,47 +586,55 @@ function parseOcBufferSmart(params: {
   for (const sheetName of wb.SheetNames) {
     const ws = wb.Sheets[sheetName];
     if (!ws) continue;
-    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '', raw: true });
-    for (const raw of rows) {
-      const obj: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(raw)) obj[normHeader(k)] = v;
-
+    const { rows } = extractSheetRowsWithSmartHeader(ws);
+    for (const obj of rows) {
       const codigoProducto = normalizeCodeString(
         pickVal(obj, settings.ocMapping.codigoProducto, ['CODIGO PRODUCTO', 'IDPRODUCTO', 'COD PRODUCTO', 'CODIGO'])
       );
       const cantidad = parseNumericValue(
         pickVal(obj, settings.ocMapping.cantidad, ['CANTIDAD', 'CANT', 'QTY'])
       );
-      const precioOrig = parseNumericValue(
-        pickVal(obj, settings.ocMapping.precioUnitario, ['PRECIO UNITARIO', 'PRECIO', 'P UNIT', 'COSTO UNITARIO'])
+      const precioOrig = Number(
+        parseNumericValue(
+          pickVal(obj, settings.ocMapping.precioUnitario, [
+            'PRECIO UNITARIO',
+            'P UNITARIO',
+            'PRECIO UNIT',
+            'P UNIT',
+            'PRECIO',
+            'COSTO UNITARIO',
+          ])
+        ).toFixed(4)
       );
       if (!codigoProducto || (cantidad <= 0 && precioOrig <= 0)) continue;
 
       const nroOc = String(
-        pickVal(obj, settings.ocMapping.nroOc, ['NRO OC', 'OC', 'ORDEN DE COMPRA', 'NUMERO OC']) ||
+        pickVal(obj, settings.ocMapping.nroOc, ['NRO OC', 'OC', 'ORDEN DE COMPRA', 'NUMERO OC', 'DOCUMENTO']) ||
           entry.fileName.replace(/\.[^.]+$/, '')
       ).trim();
       const fechaOc = normalizeToIsoDate(
         pickVal(obj, settings.ocMapping.fechaOc, ['FECHA OC', 'FECHA', 'FECHA EMISION'])
       );
       const proveedor = String(
-        pickVal(obj, settings.ocMapping.proveedor, ['PROVEEDOR', 'RAZON SOCIAL']) || 'PROVEEDOR SIN ESPECIFICAR'
+        pickVal(obj, settings.ocMapping.proveedor, ['PROVEEDOR', 'RAZON SOCIAL', 'PROV']) || 'PROVEEDOR SIN ESPECIFICAR'
       ).trim();
       const descripcion = String(
-        pickVal(obj, settings.ocMapping.descripcion, ['DESCRIPCION', 'DSC PRODUCTO', 'PRODUCTO']) || ''
+        pickVal(obj, settings.ocMapping.descripcion, ['DESCRIPCION', 'DSC PRODUCTO', 'PRODUCTO', 'ARTICULO']) || ''
       ).trim();
       const um = String(
         pickVal(obj, settings.ocMapping.um, ['UM', 'U M', 'IDMEDIDA', 'UNIDAD']) || 'UND'
-      ).trim();
+      )
+        .trim()
+        .toUpperCase() || 'UND';
       const rawMoneda = normAscii(
-        String(pickVal(obj, settings.ocMapping.moneda, ['MONEDA', 'DIVISA']) || 'PEN')
+        String(pickVal(obj, settings.ocMapping.moneda, ['MONEDA', 'DIVISA', 'MON']) || 'PEN')
       );
       const moneda: CurrencyCode =
-        rawMoneda.includes('USD') || rawMoneda.includes('DOL') || rawMoneda === '$' ? 'USD' : 'PEN';
+        rawMoneda.includes('USD') || rawMoneda.includes('DOL') || rawMoneda === '$' || rawMoneda === 'US$' ? 'USD' : 'PEN';
       const rawIgv = normAscii(
-        String(pickVal(obj, settings.ocMapping.igvIncluido, ['IGV INCLUIDO', 'CON IGV', 'IGV']) || 'NO')
+        String(pickVal(obj, settings.ocMapping.igvIncluido, ['IGV INCLUIDO', 'CON IGV', 'INCLUYE IGV', 'IGV']) || 'NO')
       );
-      const igvIncluido = rawIgv === 'SI' || rawIgv === 'TRUE' || rawIgv === '1' || rawIgv === 'YES';
+      const igvIncluido = rawIgv === 'SI' || rawIgv === 'TRUE' || rawIgv === '1' || rawIgv === 'YES' || rawIgv === 'CON IGV';
 
       const precioUnitarioPen = normalizeUnitPricePen({
         unitPrice: precioOrig,
@@ -620,9 +645,9 @@ function parseOcBufferSmart(params: {
         igvPct: settings.igvPct,
       });
 
-      const codConsumidor = String(
-        pickVal(obj, settings.ocMapping.codConsumidor, ['COD CONSUMIDOR', 'CONSUMIDOR', 'CENTRO COSTO']) || ''
-      ).trim();
+      const codConsumidor = normalizeConsumerCode(
+        pickVal(obj, settings.ocMapping.codConsumidor, ['COD CONSUMIDOR', 'CONSUMIDOR', 'CENTRO COSTO'])
+      );
       const area = String(
         pickVal(obj, settings.ocMapping.area, ['AREA', 'DEPARTAMENTO']) || ''
       ).trim();
@@ -664,6 +689,96 @@ function parseOcBufferSmart(params: {
   }
 
   return { uvaLines, arandanosLines };
+}
+
+/**
+ * Parses XX_*\/02_REQUERIMIENTOS_RQ/ strictly as quantity withdrawal/consumption movements (RealStockEntry).
+ * Never extracts or updates product prices (prices come exclusively from OC).
+ */
+function parseRqBufferSmart(params: {
+  entry: RootBufferEntry;
+  pedidoCarpeta: string;
+  settings: AppSettings;
+}): { uvaMovements: RealStockEntry[]; arandanosMovements: RealStockEntry[] } {
+  const { entry, pedidoCarpeta, settings } = params;
+  const wb = readWorkbookFromBuffer(entry.buffer, entry.fileName);
+  const uvaMovements: RealStockEntry[] = [];
+  const arandanosMovements: RealStockEntry[] = [];
+  const now = new Date().toISOString();
+  let idx = 1;
+
+  const pickVal = (obj: Record<string, unknown>, mappedKey: string | undefined, fallbacks: string[]): unknown => {
+    if (mappedKey) {
+      const normMapped = normHeader(mappedKey);
+      if (normMapped && obj[normMapped] !== undefined && String(obj[normMapped]).trim() !== '') return obj[normMapped];
+    }
+    for (const fb of fallbacks) {
+      const k = normHeader(fb);
+      if (obj[k] !== undefined && String(obj[k]).trim() !== '') return obj[k];
+    }
+    return '';
+  };
+
+  for (const sheetName of wb.SheetNames) {
+    const ws = wb.Sheets[sheetName];
+    if (!ws) continue;
+    const { rows } = extractSheetRowsWithSmartHeader(ws);
+    for (const obj of rows) {
+      const codigoProducto = normalizeCodeString(
+        pickVal(obj, settings.realStockMapping.codigoProducto, ['CODIGO PRODUCTO', 'IDPRODUCTO', 'COD PRODUCTO', 'CODIGO'])
+      );
+      const cantidadReal = parseNumericValue(
+        pickVal(obj, settings.realStockMapping.cantidadReal, ['CANTIDAD REAL', 'CANTIDAD', 'CANT', 'RETIRO', 'CONSUMO', 'SALIDA', 'QTY'])
+      );
+      if (!codigoProducto || cantidadReal <= 0) continue;
+
+      const descripcion = String(
+        pickVal(obj, settings.realStockMapping.descripcion, ['DESCRIPCION', 'DSC PRODUCTO', 'PRODUCTO', 'ARTICULO']) || ''
+      ).trim();
+      const fecha = normalizeToIsoDate(
+        pickVal(obj, settings.realStockMapping.fecha, ['FECHA', 'FECHA RQ', 'PARA FECHA', 'FECHA EMISION'])
+      );
+      const codConsumidor = normalizeConsumerCode(
+        pickVal(obj, settings.realStockMapping.codConsumidor, ['COD CONSUMIDOR', 'CONSUMIDOR', 'CENTRO COSTO'])
+      );
+      const sedeRaw = String(
+        pickVal(obj, settings.realStockMapping.sede, ['SEDE', 'ALMACEN', 'FUNDO']) || ''
+      )
+        .trim()
+        .toUpperCase();
+      const nroRq = String(
+        pickVal(obj, settings.realStockMapping.nroRq, ['NRO RQ', 'RQ', 'REQUERIMIENTO', 'DOCUMENTO']) ||
+          entry.fileName.replace(/\.[^.]+$/, '')
+      ).trim();
+
+      const crop = inferCropFromContext(
+        obj['CULTIVO'],
+        entry.fileName,
+        sheetName,
+        `${sedeRaw} ${codConsumidor}`
+      );
+
+      const movement: RealStockEntry = {
+        id: `rq-root-${Date.now()}-${idx++}`,
+        codigoProducto,
+        descripcion,
+        cantidadReal,
+        fecha,
+        sede: sedeRaw || undefined,
+        codConsumidor: codConsumidor || undefined,
+        nroRq: nroRq || undefined,
+        tipoMovimiento: 'RQ_RETIRO',
+        pedidoCarpeta,
+        archivoOrigen: entry.relativePath,
+        importedAt: now,
+      };
+
+      if (crop === 'ARANDANOS') arandanosMovements.push(movement);
+      else uvaMovements.push(movement);
+    }
+  }
+
+  return { uvaMovements, arandanosMovements };
 }
 
 /**
@@ -867,22 +982,38 @@ export function scanRootFolderBuffers(params: {
     }
   }
 
-  // 3. Index XX_*/02_REQUERIMIENTOS_RQ/
+  // 3. Parse XX_*/02_REQUERIMIENTOS_RQ/ strictly as quantity movements (retiro / consumo, never alters prices)
+  const realStockUva: RealStockEntry[] = [];
+  const realStockArandanos: RealStockEntry[] = [];
   for (const item of rqEntries) {
     const sig = buildRootFileSignature(item.entry.relativePath, item.entry.fileSize, item.entry.lastModified);
-    newProcessedFiles.push({
-      id: `root-rq-${Date.now()}-${newProcessedFiles.length}`,
-      relativePath: item.entry.relativePath,
-      fileName: item.entry.fileName,
-      category: 'REQUERIMIENTOS_RQ',
-      pedidoCarpeta: item.pedidoCarpeta,
-      tipoPedido: item.tipoPedido,
-      fileSize: item.entry.fileSize,
-      lastModified: item.entry.lastModified,
-      signature: sig,
-      importedAt: now,
-      summary: `RQ indexado en ${item.pedidoCarpeta}`,
-    });
+    try {
+      const parsedRq = parseRqBufferSmart({
+        entry: item.entry,
+        pedidoCarpeta: item.pedidoCarpeta,
+        settings,
+      });
+      realStockUva.push(...parsedRq.uvaMovements);
+      realStockArandanos.push(...parsedRq.arandanosMovements);
+      newProcessedFiles.push({
+        id: `root-rq-${Date.now()}-${newProcessedFiles.length}`,
+        relativePath: item.entry.relativePath,
+        fileName: item.entry.fileName,
+        category: 'REQUERIMIENTOS_RQ',
+        pedidoCarpeta: item.pedidoCarpeta,
+        tipoPedido: item.tipoPedido,
+        fileSize: item.entry.fileSize,
+        lastModified: item.entry.lastModified,
+        signature: sig,
+        importedAt: now,
+        summary:
+          parsedRq.uvaMovements.length + parsedRq.arandanosMovements.length > 0
+            ? `${parsedRq.uvaMovements.length} mov. RQ Uva · ${parsedRq.arandanosMovements.length} mov. RQ Arándanos (retiro/consumo)`
+            : `RQ indexado en ${item.pedidoCarpeta}`,
+      });
+    } catch (err) {
+      warnings.push(`Error en RQ ${item.entry.relativePath}: ${err instanceof Error ? err.message : 'Formato inválido'}`);
+    }
   }
 
   // 4. Parse XX_*/03_ORDENES_DE_COMPRA/
@@ -965,6 +1096,8 @@ export function scanRootFolderBuffers(params: {
     equivalencesArandanos,
     requestsUva,
     requestsArandanos,
+    realStockUva,
+    realStockArandanos,
     ocFilesUva,
     ocLinesUva,
     ocFilesArandanos,

@@ -137,7 +137,11 @@ export const ImportExportModule: React.FC = () => {
       if (applied.catalogAdded > 0) parts.push(`${applied.catalogAdded} productos`);
       if (applied.equivalencesAdded > 0) parts.push(`${applied.equivalencesAdded} equivalencias`);
       if (totalReqs > 0) parts.push(`${totalReqs} solicitudes`);
+      if (applied.rqMovementsAdded > 0) parts.push(`${applied.rqMovementsAdded} mov. RQ (retiro/consumo)`);
       if (totalOcs > 0) parts.push(`${totalOcs} líneas OC`);
+      if (applied.pendingCatalogCreated > 0) {
+        parts.push(`${applied.pendingCatalogCreated} código(s) OC "Pendiente de revisar en catálogo"`);
+      }
 
       const summaryMsg =
         parts.length > 0
@@ -148,7 +152,7 @@ export const ImportExportModule: React.FC = () => {
         applied.replacedFromZero
           ? `Carpeta real "${folderName}" vinculada desde 0 (Demo eliminada): ${summaryMsg}.`
           : `Carpeta "${folderName}" re-escaneada: ${summaryMsg}.`,
-        scanRes.warnings.length > 0 ? 'warning' : 'success'
+        scanRes.warnings.length > 0 || applied.pendingCatalogCreated > 0 ? 'warning' : 'success'
       );
     } catch (err) {
       notify(

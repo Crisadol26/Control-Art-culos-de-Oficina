@@ -41,10 +41,12 @@ import {
 import {
   BulkProductCandidate,
   DashboardFilters,
+  ensureOcProductsInCatalog,
   mergeCatalogProducts,
   pickBestActivePeriodo,
   PriceRecalcResult,
   recalculatePricesFromOcs,
+  renormalizeOcLines,
 } from '../core/calculations';
 import { FileSystemDirectoryHandleLike } from '../services/fileSystemAccess';
 import { RootFolderScanResult } from '../services/rootFolderScanner';
@@ -168,13 +170,18 @@ interface AppContextValue {
     araReqAdded: number;
     uvaOcAdded: number;
     araOcAdded: number;
+    rqMovementsAdded: number;
+    pendingCatalogCreated: number;
     catalogAdded: number;
     budgetsAdded: number;
     equivalencesAdded: number;
     replacedFromZero: boolean;
   }>;
   addNisiraBatch: (batch: NisiraUploadBatch, markStatus: 'APROBADO_RQ' | 'PENDIENTE_COMPRA') => Promise<void>;
-  appendOcData: (newFiles: ProcessedOcFile[], newLines: PurchaseOrderLine[]) => Promise<void>;
+  appendOcData: (
+    newFiles: ProcessedOcFile[],
+    newLines: PurchaseOrderLine[]
+  ) => Promise<{ autoCreatedCatalogCount: number; autoCreatedCodes: string[] }>;
   clearOcData: () => Promise<void>;
   runPriceRecalculation: () => Promise<PriceRecalcResult>;
   setRealStock: (next: RealStockEntry[], auditAction?: string) => Promise<void>;
@@ -850,11 +857,23 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         const incomingReqs = isAra ? scan.requestsArandanos : scan.requestsUva;
         let nextRequests = [...incomingReqs, ...baseRequests];
 
+        // 5b. Append RQ quantity movements (retiro / consumo — strictly quantities, never alters prices)
+        const incomingRqMovements = isAra ? scan.realStockArandanos : scan.realStockUva;
+        const nextRealStock = [...incomingRqMovements, ...baseRealStock];
+
         // 6. Append OC files & lines
         const incomingOcFiles = isAra ? scan.ocFilesArandanos : scan.ocFilesUva;
         const incomingOcLines = isAra ? scan.ocLinesArandanos : scan.ocLinesUva;
         const nextOcFiles = [...incomingOcFiles, ...baseOcFiles];
         const nextOcLines = [...incomingOcLines, ...baseOcLines];
+
+        // 6b. Ensure unknown OC product codes are auto-created as "Pendiente de revisar en catálogo" (never discarded)
+        let pendingCatalogCreated = 0;
+        if (nextOcLines.length > 0) {
+          const ensured = ensureOcProductsInCatalog({ catalog: nextCatalog, ocLines: nextOcLines });
+          nextCatalog = ensured.updatedCatalog;
+          pendingCatalogCreated = ensured.createdProducts.length;
+        }
 
         // 7. Auto-recalculate prices when new OCs or requests arrived
         let nextPriceHistory = basePriceHistory;
@@ -903,7 +922,9 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           accion: shouldReplaceFromZero
             ? `Vinculación desde 0 "${scan.rootFolderName}" (${CROP_LABELS[crop]})`
             : `Re-escaneo "${scan.rootFolderName}" (${CROP_LABELS[crop]})`,
-          detalle: `${scan.newProcessedFiles.length} archivo(s) nuevos (${scan.skippedDuplicatesCount} deduplicados) · ${nextCatalog.length} catálogo · ${incomingBudgets.length} presupuestos · ${incomingEq.length} equivalencias · ${incomingReqs.length} solicitudes · ${incomingOcLines.length} líneas OC.`,
+          detalle: `${scan.newProcessedFiles.length} archivo(s) nuevos (${scan.skippedDuplicatesCount} deduplicados) · ${nextCatalog.length} catálogo${
+            pendingCatalogCreated > 0 ? ` (${pendingCatalogCreated} pendientes de revisar)` : ''
+          } · ${incomingBudgets.length} presupuestos · ${incomingEq.length} equivalencias · ${incomingReqs.length} solicitudes · ${incomingRqMovements.length} mov. RQ · ${incomingOcLines.length} líneas OC.`,
         };
         const nextAudit = [auditEntry, ...baseAuditLogs].slice(0, 250);
 
@@ -917,7 +938,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           replaceStoreItems(crop, 'ocFiles', nextOcFiles),
           replaceStoreItems(crop, 'ocLines', nextOcLines),
           replaceStoreItems(crop, 'priceHistory', nextPriceHistory),
-          replaceStoreItems(crop, 'realStock', baseRealStock),
+          replaceStoreItems(crop, 'realStock', nextRealStock),
           replaceStoreItems(crop, 'rootFiles', nextRootFiles),
           replaceStoreItems(crop, 'auditLogs', nextAudit),
           replaceStoreItems(crop, 'settings', [nextSettings]),
@@ -929,8 +950,14 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           budgetsAdded: incomingBudgets.length,
           equivalencesAdded: incomingEq.length,
           reqAdded: incomingReqs.length,
+          rqMovementsAdded: incomingRqMovements.length,
           ocAdded: incomingOcLines.length,
-          hasCropData: nextBudgets.length > 0 || nextRequests.length > 0 || nextOcLines.length > 0,
+          pendingCatalogCreated,
+          hasCropData:
+            nextBudgets.length > 0 ||
+            nextRequests.length > 0 ||
+            nextOcLines.length > 0 ||
+            nextRealStock.length > 0,
         };
       };
 
@@ -978,6 +1005,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         araReqAdded: araRes.reqAdded,
         uvaOcAdded: uvaRes.ocAdded,
         araOcAdded: araRes.ocAdded,
+        rqMovementsAdded: uvaRes.rqMovementsAdded + araRes.rqMovementsAdded,
+        pendingCatalogCreated: uvaRes.pendingCatalogCreated + araRes.pendingCatalogCreated,
         catalogAdded: uvaRes.catAdded,
         budgetsAdded: uvaRes.budgetsAdded + araRes.budgetsAdded,
         equivalencesAdded: uvaRes.equivalencesAdded + araRes.equivalencesAdded,
@@ -1013,26 +1042,48 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   const appendOcData = useCallback(
-    async (newFiles: ProcessedOcFile[], newLines: PurchaseOrderLine[]) => {
-      if (!guardWritable()) return;
+    async (
+      newFiles: ProcessedOcFile[],
+      newLines: PurchaseOrderLine[]
+    ): Promise<{ autoCreatedCatalogCount: number; autoCreatedCodes: string[] }> => {
+      if (!guardWritable()) return { autoCreatedCatalogCount: 0, autoCreatedCodes: [] };
       const nextFiles = [...newFiles, ...ocFiles];
       const nextLines = [...newLines, ...ocLines];
       setOcFilesState(nextFiles);
       setOcLinesState(nextLines);
+
+      // Auto-create unknown OC product codes as "Pendiente de revisar en catálogo" (never discard!)
+      const ensured = ensureOcProductsInCatalog({ catalog, ocLines: newLines });
+      if (ensured.createdProducts.length > 0) {
+        setCatalogState(ensured.updatedCatalog);
+      }
+
       if (workspaceMode === 'REAL') {
-        await Promise.all([
+        const writes: Promise<void>[] = [
           replaceStoreItems(activeCrop, 'ocFiles', nextFiles),
           replaceStoreItems(activeCrop, 'ocLines', nextLines),
-        ]);
+        ];
+        if (ensured.createdProducts.length > 0) {
+          writes.push(replaceStoreItems(activeCrop, 'catalog', ensured.updatedCatalog));
+        }
+        await Promise.all(writes);
         await markRealWorkspaceActiveInMeta();
       }
       await appendAudit(
         'Órdenes de Compra',
         'Importación de OC',
-        `${newFiles.length} archivo(s) nuevos · ${newLines.length} líneas de OC absorbidas.`
+        `${newFiles.length} archivo(s) nuevos · ${newLines.length} líneas de OC absorbidas${
+          ensured.createdProducts.length > 0
+            ? ` · ${ensured.createdProducts.length} código(s) creados como "Pendiente de revisar en catálogo"`
+            : ''
+        }.`
       );
+      return {
+        autoCreatedCatalogCount: ensured.createdProducts.length,
+        autoCreatedCodes: ensured.createdProducts.map((p) => p.idProducto),
+      };
     },
-    [activeCrop, workspaceMode, ocFiles, ocLines, appendAudit, guardWritable, markRealWorkspaceActiveInMeta]
+    [activeCrop, workspaceMode, ocFiles, ocLines, catalog, appendAudit, guardWritable, markRealWorkspaceActiveInMeta]
   );
 
   const clearOcData = useCallback(async () => {
@@ -1150,6 +1201,24 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (workspaceMode === 'REAL') {
         await replaceStoreItems(activeCrop, 'settings', [next]);
       }
+      const pricingParamsChanged =
+        (typeof partial.tipoCambioUsdPen === 'number' &&
+          partial.tipoCambioUsdPen > 0 &&
+          partial.tipoCambioUsdPen !== settings.tipoCambioUsdPen) ||
+        (typeof partial.normalizarConIgv === 'boolean' &&
+          partial.normalizarConIgv !== settings.normalizarConIgv) ||
+        (typeof partial.igvPct === 'number' &&
+          partial.igvPct > 0 &&
+          partial.igvPct !== settings.igvPct);
+
+      if (pricingParamsChanged && ocLines.length > 0) {
+        const renormalized = renormalizeOcLines({ ocLines, settings: next });
+        setOcLinesState(renormalized);
+        if (workspaceMode === 'REAL') {
+          await replaceStoreItems(activeCrop, 'ocLines', renormalized);
+        }
+      }
+
       if (
         typeof partial.tipoCambioUsdPen === 'number' &&
         partial.tipoCambioUsdPen > 0 &&
@@ -1168,7 +1237,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
       if (auditAction) await appendAudit('Configuración', auditAction, 'Parámetros actualizados.');
     },
-    [activeCrop, workspaceMode, settings, budgets, appendAudit, guardWritable]
+    [activeCrop, workspaceMode, settings, budgets, ocLines, appendAudit, guardWritable]
   );
 
   const exportFullBackupObject = useCallback((): FullBackupPayload => {

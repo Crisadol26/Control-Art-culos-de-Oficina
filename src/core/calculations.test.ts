@@ -11,10 +11,12 @@ import {
   computeDashboardMetrics,
   computeStockReconciliation,
   detectCropFromSedeOrSheet,
+  ensureOcProductsInCatalog,
   formatCampaignLabel,
   formatDatePe,
   formatNisiraDate,
   formatPen,
+  formatUnitPricePen,
   formatUsd,
   getCampaignFromMonth,
   getCampaignMonths,
@@ -22,11 +24,15 @@ import {
   NISIRA_COMPRA_HEADERS_LITERAL,
   NISIRA_RQ_HEADERS_LITERAL,
   normalizeCodeString,
+  normalizeConsumerCode,
   normalizeSedeForCrop,
   normalizeUnitPricePen,
   parseBulkProductsText,
+  parseNumericValue,
   pickBestActivePeriodo,
   recalculatePricesFromOcs,
+  renormalizeOcLines,
+  resolveOcPrice,
   resolveSedeConsumer,
 } from './calculations';
 import {
@@ -51,7 +57,11 @@ import {
   RequestLine,
 } from './types';
 import { generateOfficialTemplateWorkbook } from '../services/templateGenerator';
-import { parseUserRequestBuffers } from '../services/fileParsers';
+import {
+  parseOcBufferWithMapping,
+  parseRealStockBufferWithMapping,
+  parseUserRequestBuffers,
+} from '../services/fileParsers';
 
 test('12-digit and 16-digit codes remain exact strings without scientific notation', () => {
   assert.equal(normalizeCodeString('252404100056'), '252404100056');
@@ -887,6 +897,237 @@ test('Root folder scan parses 00_MAESTROS-only folder (budget with title rows & 
   const bestPeriodo = pickBestActivePeriodo(scan.budgetsUva, [], '26_27', '26_27');
   assert.equal(bestPeriodo, '27_28');
 });
+
+test('normalizeConsumerCode unifies spaces, underscores, and hyphens (ADMIN CP CH / ADMIN CP_CH -> ADMIN_CP_CH)', () => {
+  assert.equal(normalizeConsumerCode('ADMIN CP CH'), 'ADMIN_CP_CH');
+  assert.equal(normalizeConsumerCode('ADMIN CP_CH'), 'ADMIN_CP_CH');
+  assert.equal(normalizeConsumerCode('  admin   cp-ch  '), 'ADMIN_CP_CH');
+  assert.equal(normalizeConsumerCode('ADMIN__CP / CH'), 'ADMIN_CP_CH');
+  assert.equal(normalizeConsumerCode(''), '');
+});
+
+test('parseNumericValue fixes ambiguous thousands separators (1.207.83 -> 1207.83) and preserves up to 4 decimals', () => {
+  assert.equal(parseNumericValue('1.207.83'), 1207.83);
+  assert.equal(parseNumericValue('1.207.8355'), 1207.8355);
+  assert.equal(parseNumericValue('0.1234'), 0.1234);
+  assert.equal(parseNumericValue('1,207.83'), 1207.83);
+  assert.equal(parseNumericValue('1.207,83'), 1207.83);
+  assert.equal(parseNumericValue('1.200.500'), 1200500);
+  assert.equal(parseNumericValue('S/ 1.207.8345'), 1207.8345);
+
+  assert.equal(formatUnitPricePen(0.1234), 'S/ 0.1234');
+  assert.equal(formatUnitPricePen(1207.83), 'S/ 1,207.83');
+  assert.equal(formatUnitPricePen(1425.2394), 'S/ 1,425.2394');
+});
+
+test('OC absorption preserves 4-decimal P.UNITARIO, fixes 1.207.83, normalizes CONSUMIDOR, and toggles IGV 18% accurately', async () => {
+  const { getDefaultSettingsForCrop } = await import('./seedData');
+  const csv = [
+    'NRO_OC;FECHA_OC;PROVEEDOR;CODIGO_PRODUCTO;DESCRIPCION;UM;CANTIDAD;P.UNITARIO;MONEDA;IGV_INCLUIDO;CONSUMIDOR',
+    'OC-9001;2026-05-10;PROV DEMO;252404100001;BOLIGRAFO DEMO;UND;100;0.1234;PEN;NO;ADMIN CP CH',
+    'OC-9002;2026-05-11;PROV DEMO;252404199999;TONER NUEVO;UND;2;1.207.83;PEN;NO;ADMIN CP_CH',
+    'OC-9003;2026-05-12;PROV DEMO;252404100010;PAPEL CON IGV;PQT;10;11.8000;PEN;SI;ADMIN CP CH',
+  ].join('\n');
+  const buf = new TextEncoder().encode(csv).buffer;
+
+  const settingsNoIgv = { ...getDefaultSettingsForCrop('UVA'), normalizarConIgv: false, igvPct: 18 };
+  const lines = parseOcBufferWithMapping({
+    buffer: buf,
+    fileName: 'OC_Prueba.csv',
+    fileId: 'f-test-oc',
+    mapping: {
+      nroOc: 'NRO_OC',
+      fechaOc: 'FECHA_OC',
+      proveedor: 'PROVEEDOR',
+      codigoProducto: 'CODIGO_PRODUCTO',
+      descripcion: 'DESCRIPCION',
+      um: 'UM',
+      cantidad: 'CANTIDAD',
+      precioUnitario: 'P.UNITARIO',
+      moneda: 'MONEDA',
+      igvIncluido: 'IGV_INCLUIDO',
+      codConsumidor: 'CONSUMIDOR',
+      area: 'AREA',
+    },
+    settings: settingsNoIgv,
+  });
+
+  assert.equal(lines.length, 3);
+  assert.equal(lines[0].codConsumidor, 'ADMIN_CP_CH');
+  assert.equal(lines[0].precioUnitarioOriginal, 0.1234);
+  assert.equal(lines[0].precioUnitarioPen, 0.1234);
+  assert.equal(lines[1].codConsumidor, 'ADMIN_CP_CH');
+  assert.equal(lines[1].precioUnitarioOriginal, 1207.83);
+  assert.equal(lines[1].precioUnitarioPen, 1207.83);
+  // Line 3 came WITH IGV (11.80) and target is WITHOUT IGV -> stripped to 10.00
+  assert.equal(lines[2].precioUnitarioPen, 10);
+
+  // Now toggle settings to normalizarConIgv: true (+18% for sin-IGV lines, unchanged for con-IGV line)
+  const settingsWithIgv = { ...settingsNoIgv, normalizarConIgv: true };
+  const renorm = renormalizeOcLines({ ocLines: lines, settings: settingsWithIgv });
+  assert.equal(renorm[0].precioUnitarioPen, 0.1456); // 0.1234 * 1.18 = 0.145612 -> 0.1456
+  assert.equal(renorm[1].precioUnitarioPen, 1425.2394); // 1207.83 * 1.18 = 1425.2394
+  assert.equal(renorm[2].precioUnitarioPen, 11.8); // already had IGV -> stays 11.8
+});
+
+test('Unknown OC CODIGO is auto-created as Pendiente de revisar en catálogo instead of discarded, and resolveOcPrice preserves 4 decimals', () => {
+  const existingCatalog: CatalogProduct[] = [
+    {
+      idProducto: '252404100001',
+      dscProducto: 'BOLIGRAFO DEMO',
+      idMedida: 'UND',
+      precioMex: 0.12,
+      precioMexCurrency: 'PEN',
+      precioPresupuestadoPen: 0.12,
+      familia: 'UTILES_OFICINA',
+      activo: true,
+    },
+  ];
+  const ocLines: PurchaseOrderLine[] = [
+    {
+      id: 'oc-new-1',
+      fileId: 'f1',
+      archivoOrigen: 'OC.xlsx',
+      nroOc: 'OC-9002',
+      fechaOc: '2026-05-11',
+      proveedor: 'PROV DEMO',
+      codigoProducto: '252404199999',
+      descripcion: 'TONER NUEVO SIN CATALOGO',
+      um: 'UND',
+      cantidad: 2,
+      precioUnitarioOriginal: 1207.8345,
+      moneda: 'PEN',
+      igvIncluido: false,
+      precioUnitarioPen: 1207.8345,
+      tipoCambioUsado: 3.75,
+      periodo: '2026-05',
+      codConsumidor: 'ADMIN_CP_CH',
+    },
+  ];
+
+  const ensured = ensureOcProductsInCatalog({ catalog: existingCatalog, ocLines });
+  assert.equal(ensured.createdProducts.length, 1);
+  assert.equal(ensured.createdProducts[0].idProducto, '252404199999');
+  assert.equal(ensured.createdProducts[0].pendienteRevisionCatalogo, true);
+  assert.equal(ensured.createdProducts[0].origenCatalogo, 'OC_AUTO');
+  assert.equal(ensured.createdProducts[0].precioPresupuestadoPen, 1207.8345);
+
+  const resolved = resolveOcPrice({
+    codigoProducto: '252404199999',
+    ocLines,
+    rule: 'LAST_OC',
+    codConsumidor: 'ADMIN CP CH',
+  });
+  assert.ok(resolved);
+  assert.equal(resolved.precioRealOcPen, 1207.8345);
+
+  const recalc = recalculatePricesFromOcs({
+    requests: [],
+    catalog: existingCatalog,
+    ocLines,
+    equivalences: [],
+    rule: 'LAST_OC',
+  });
+  assert.equal(recalc.autoCreatedCatalogProducts.length, 1);
+  assert.equal(recalc.updatedCatalog.length, 2);
+
+  // Confirming the product via official catalog merge clears pendienteRevisionCatalogo
+  const candidates = parseBulkProductsText({
+    rawText: '252404199999\tTONER OFICIAL\tUND\t1207.8345\tPEN',
+    defaultCurrency: 'PEN',
+    exchangeRate: 3.75,
+  });
+  const merged = mergeCatalogProducts({
+    existing: recalc.updatedCatalog,
+    candidates,
+    updateExisting: true,
+  });
+  const confirmed = merged.merged.find((p) => p.idProducto === '252404199999')!;
+  assert.equal(confirmed.pendienteRevisionCatalogo, false);
+  assert.equal(confirmed.origenCatalogo, 'MAESTRO');
+  assert.equal(confirmed.dscProducto, 'TONER OFICIAL');
+});
+
+test('RQ files are absorbed strictly as quantity movements (retiro/consumo) ignoring prices, while OC files supply prices and purchases', async () => {
+  const { scanRootFolderBuffers } = await import('../services/rootFolderScanner');
+  const { getDefaultSettingsForCrop } = await import('./seedData');
+
+  // Build RQ workbook with a bogus price column that MUST be ignored
+  const wbRq = new ExcelJS.Workbook();
+  const wsRq = wbRq.addWorksheet('REQUERIMIENTOS');
+  wsRq.addRow(['REPORTE DE REQUERIMIENTOS NISIRA']);
+  wsRq.addRow(['NRO_RQ', 'FECHA', 'CODIGO', 'DESCRIPCION', 'CANTIDAD', 'CONSUMIDOR', 'P.UNITARIO']);
+  wsRq.addRow(['RQ-7001', '2026-05-12', '252404100001', 'BOLIGRAFO DEMO', 40, 'ADMIN CP_CH', 999.99]);
+  const rqBuf = (await wbRq.xlsx.writeBuffer()) as ArrayBuffer;
+
+  // Also test direct parseRealStockBufferWithMapping
+  const directRq = parseRealStockBufferWithMapping({
+    buffer: rqBuf,
+    fileName: 'RQ_Mayo.xlsx',
+    mapping: {
+      codigoProducto: 'CODIGO',
+      descripcion: 'DESCRIPCION',
+      cantidadReal: 'CANTIDAD',
+      fecha: 'FECHA',
+      sede: 'SEDE',
+      codConsumidor: 'CONSUMIDOR',
+      nroRq: 'NRO_RQ',
+    },
+  });
+  assert.equal(directRq.length, 1);
+  assert.equal(directRq[0].codigoProducto, '252404100001');
+  assert.equal(directRq[0].cantidadReal, 40);
+  assert.equal(directRq[0].codConsumidor, 'ADMIN_CP_CH');
+  assert.equal(directRq[0].nroRq, 'RQ-7001');
+  assert.equal(directRq[0].tipoMovimiento, 'RQ_RETIRO');
+
+  // Build OC workbook with real 4-decimal price and ambiguous thousands separator
+  const wbOc = new ExcelJS.Workbook();
+  const wsOc = wbOc.addWorksheet('OC');
+  wsOc.addRow(['NRO_OC', 'FECHA', 'PROVEEDOR', 'CODIGO', 'DESCRIPCION', 'UM', 'CANTIDAD', 'P.UNITARIO', 'MONEDA', 'IGV_INCLUIDO', 'CONSUMIDOR']);
+  wsOc.addRow(['OC-8001', '2026-05-13', 'PROV REAL', '252404100001', 'BOLIGRAFO DEMO', 'UND', 100, '0.1234', 'PEN', 'NO', 'ADMIN CP CH']);
+  wsOc.addRow(['OC-8002', '2026-05-13', 'PROV REAL', '252404188888', 'ITEM EXTRA OC', 'UND', 1, '1.207.83', 'PEN', 'NO', 'ADMIN CP_CH']);
+  const ocBuf = (await wbOc.xlsx.writeBuffer()) as ArrayBuffer;
+
+  const scan = scanRootFolderBuffers({
+    rootFolderName: 'UTILES_OFICINA_2026',
+    entries: [
+      {
+        relativePath: '01_PEDIDO_1/02_REQUERIMIENTOS_RQ/RQ_Mayo.xlsx',
+        fileName: 'RQ_Mayo.xlsx',
+        fileSize: 1000,
+        lastModified: 1700000201,
+        buffer: rqBuf,
+      },
+      {
+        relativePath: '01_PEDIDO_1/03_ORDENES_DE_COMPRA/OC_Mayo.xlsx',
+        fileName: 'OC_Mayo.xlsx',
+        fileSize: 1200,
+        lastModified: 1700000202,
+        buffer: ocBuf,
+      },
+    ],
+    existingCatalog: SEED_CATALOG,
+    existingRequests: [],
+    existingRootSignatures: new Set<string>(),
+    existingOcSignatures: new Set<string>(),
+    settings: getDefaultSettingsForCrop('UVA'),
+  });
+
+  // RQ went strictly into realStockUva as RQ_RETIRO, NOT ocLinesUva
+  assert.equal(scan.realStockUva.length, 1);
+  assert.equal(scan.realStockUva[0].cantidadReal, 40);
+  assert.equal(scan.realStockUva[0].codConsumidor, 'ADMIN_CP_CH');
+  assert.equal(scan.realStockUva[0].tipoMovimiento, 'RQ_RETIRO');
+
+  // OC went into ocLinesUva with 4-decimal & fixed thousands prices and normalized consumer
+  assert.equal(scan.ocLinesUva.length, 2);
+  assert.equal(scan.ocLinesUva[0].precioUnitarioPen, 0.1234);
+  assert.equal(scan.ocLinesUva[0].codConsumidor, 'ADMIN_CP_CH');
+  assert.equal(scan.ocLinesUva[1].precioUnitarioPen, 1207.83);
+  assert.equal(scan.ocLinesUva[1].codConsumidor, 'ADMIN_CP_CH');
+});
+
 
 
 
