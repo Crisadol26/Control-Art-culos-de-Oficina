@@ -30,7 +30,7 @@ import { NisiraUploadModule } from './components/NisiraUploadModule';
 import { OcFolderModule } from './components/OcFolderModule';
 import { StockReconciliationModule } from './components/StockReconciliationModule';
 import { MastersSettingsModule } from './components/MastersSettingsModule';
-import { ToastStack } from './components/ui/CommonUi';
+import { ConfirmModal, ToastStack } from './components/ui/CommonUi';
 import { downloadTextFile } from './services/fileSystemAccess';
 
 interface NavItem {
@@ -73,6 +73,7 @@ const AppShell: React.FC = () => {
     enterDemoMode,
     enterRealWorkspace,
     startFreshRealWorkspace,
+    unlinkAndResetRealWorkspace,
     rootDirHandle,
     settings,
     toasts,
@@ -84,6 +85,7 @@ const AppShell: React.FC = () => {
   const [showLanding, setShowLanding] = useState(() => !shouldAutoStart());
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [confirmUnlinkLanding, setConfirmUnlinkLanding] = useState(false);
 
   const currentNav = NAV_ITEMS.find((n) => n.id === activeModule) ?? NAV_ITEMS[0];
   const nextCrop: CropId = activeCrop === 'UVA' ? 'ARANDANOS' : 'UVA';
@@ -142,9 +144,22 @@ const AppShell: React.FC = () => {
           onStartLinkFolderFromZero={() => void handleStartLinkFolderFromZero()}
           onOpenLinkFolderExisting={() => void handleOpenLinkFolderExisting()}
           onStartEmptyManual={() => void handleStartEmptyManual()}
+          onUnlinkWorkspace={() => setConfirmUnlinkLanding(true)}
           onEnterDemo={() => handleEnterDemo(false)}
           onEnterDemoReadOnly={() => handleEnterDemo(true)}
           onNotify={notify}
+        />
+        <ConfirmModal
+          open={confirmUnlinkLanding}
+          title="Desvincular carpeta y reiniciar desde 0"
+          message="Se borrará la memoria de la carpeta vinculada y los datos guardados en el navegador (tus archivos locales en tu PC nunca se modifican). Volverás a ver los 2 apartados iniciales."
+          confirmLabel="Sí, desvincular y limpiar"
+          destructive
+          onCancel={() => setConfirmUnlinkLanding(false)}
+          onConfirm={async () => {
+            setConfirmUnlinkLanding(false);
+            await unlinkAndResetRealWorkspace();
+          }}
         />
         <ToastStack toasts={toasts} onDismiss={dismissToast} />
       </>

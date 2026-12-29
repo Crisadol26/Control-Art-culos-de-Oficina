@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Sparkles,
   Terminal,
+  Trash2,
 } from 'lucide-react';
 import { RealWorkspaceSummary } from '../core/types';
 import { formatDatePe } from '../core/calculations';
@@ -104,6 +105,7 @@ interface LandingScreenProps {
   onStartLinkFolderFromZero: () => void;
   onOpenLinkFolderExisting: () => void;
   onStartEmptyManual: () => void;
+  onUnlinkWorkspace: () => void;
   onEnterDemo: () => void;
   onEnterDemoReadOnly: () => void;
   onNotify: (text: string, tone?: 'success' | 'info' | 'warning' | 'error') => void;
@@ -115,6 +117,7 @@ export const HomeGuideModule: React.FC<LandingScreenProps> = ({
   onStartLinkFolderFromZero,
   onOpenLinkFolderExisting,
   onStartEmptyManual,
+  onUnlinkWorkspace,
   onEnterDemo,
   onEnterDemoReadOnly,
   onNotify,
@@ -288,6 +291,16 @@ export const HomeGuideModule: React.FC<LandingScreenProps> = ({
               >
                 <Eye className="h-4 w-4 text-slate-600" />
                 Demo
+              </button>
+
+              <button
+                type="button"
+                data-testid="landing-unlink-btn"
+                onClick={onUnlinkWorkspace}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-700 transition-colors whitespace-nowrap ml-auto"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Desvincular y empezar desde 0
               </button>
             </div>
           </section>

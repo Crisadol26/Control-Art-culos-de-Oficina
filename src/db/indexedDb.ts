@@ -336,6 +336,19 @@ export async function getPersistedRootDirHandle(): Promise<FileSystemDirectoryHa
   return null;
 }
 
+function hasLegacyDemoRecords(db: HydratedDatabase): boolean {
+  if (db.isDemoData) return true;
+  const startsDemo = (x: { id: string }) => typeof x.id === 'string' && x.id.startsWith('demo-');
+  return (
+    db.requests.some(startsDemo) ||
+    db.ocLines.some(startsDemo) ||
+    db.ocFiles.some(startsDemo) ||
+    db.realStock.some(startsDemo) ||
+    db.budgets.some(startsDemo) ||
+    db.areas.some(startsDemo)
+  );
+}
+
 export async function getRealWorkspaceSummary(): Promise<RealWorkspaceSummary> {
   const [uva, ara, linkedMeta, savedHandle] = await Promise.all([
     hydrateDatabase('UVA'),
@@ -344,10 +357,13 @@ export async function getRealWorkspaceSummary(): Promise<RealWorkspaceSummary> {
     getPersistedRootDirHandle(),
   ]);
 
-  // If legacy demo seed is still sitting in IndexedDB and user never linked a real workspace,
-  // treat real workspace as unlinked with 0 real records.
-  const isLegacyDemoOnly = uva.isDemoData && ara.isDemoData && !linkedMeta.linked;
-  if (isLegacyDemoOnly) {
+  // If legacy demo records from an earlier version (before Demo/Real isolation) are still present
+  // in IndexedDB, purge them automatically so the user starts with a 100% clean unlinked workspace.
+  if (hasLegacyDemoRecords(uva) || hasLegacyDemoRecords(ara)) {
+    await Promise.all([
+      clearToEmptyWorkspace('UVA', { resetLinkedMeta: true }),
+      clearToEmptyWorkspace('ARANDANOS'),
+    ]);
     return {
       isLinked: false,
       rootFolderName: null,
