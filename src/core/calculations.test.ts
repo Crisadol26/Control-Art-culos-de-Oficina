@@ -1319,6 +1319,169 @@ test('Dashboard area filter matches budgets regardless of uppercase, accents, or
   assert.equal(dashPacking.byArea.length, 1);
 });
 
+test('parseNisiraOcPdfPages parses multi-item NISIRA OC PDF with wrapped description, 4-decimal price, USD, PISCO routing, and IGV 18% toggle', async () => {
+  const { parseNisiraOcPdfPages } = await import('../services/pdfOcParser');
+  const { scanRootFolderBuffers } = await import('../services/rootFolderScanner');
+  const { getDefaultSettingsForCrop } = await import('./seedData');
+
+  const syntheticPage = [
+    { str: 'ORDEN DE COMPRA', x: 419, y: 738 },
+    { str: '0002/0098765', x: 456, y: 722 },
+    { str: 'PROVEEDOR', x: 18, y: 695 },
+    { str: 'PROVEEDOR INDUSTRIAL DEMO S.A.C.', x: 96, y: 695 },
+    { str: 'FECHA', x: 351, y: 695 },
+    { str: '15/06/2026', x: 430, y: 695 },
+    { str: 'SUCURSAL', x: 351, y: 682 },
+    { str: 'PISCO', x: 430, y: 682 },
+    { str: 'ALMACEN', x: 351, y: 669 },
+    { str: 'ALMACEN PISCO', x: 430, y: 669 },
+    { str: 'AREA', x: 351, y: 656 },
+    { str: 'OPERACIONES', x: 430, y: 656 },
+    { str: 'MONEDA', x: 351, y: 643 },
+    { str: 'Dolares', x: 430, y: 643 },
+    // Table header
+    { str: '#', x: 21, y: 611 },
+    { str: 'CODIGO', x: 51, y: 611 },
+    { str: 'DESCRIPCION', x: 159, y: 611 },
+    { str: 'U.M.', x: 365, y: 611 },
+    { str: 'CANTIDAD', x: 389, y: 611 },
+    { str: 'P.UNITARIO', x: 443, y: 611 },
+    { str: 'TOTAL', x: 521, y: 611 },
+    // Row 1 (wrapped description across 2 lines)
+    { str: '001', x: 20, y: 601 },
+    { str: '252404100083', x: 46, y: 601 },
+    { str: 'PLUMON PARA PIZARRA', x: 108, y: 601 },
+    { str: 'UND', x: 360, y: 601 },
+    { str: '10.000', x: 407, y: 601 },
+    { str: '1.2550', x: 472, y: 601 },
+    { str: '12.55', x: 534, y: 601 },
+    { str: 'PUNTA GRUESA AZUL', x: 108, y: 590 },
+    // Row 2
+    { str: '002', x: 20, y: 576 },
+    { str: '252404199901', x: 46, y: 576 },
+    { str: 'TONER LASER NEGRO', x: 108, y: 576 },
+    { str: 'UND', x: 360, y: 576 },
+    { str: '2.000', x: 407, y: 576 },
+    { str: '100.0000', x: 472, y: 576 },
+    { str: '200.00', x: 534, y: 576 },
+    // Footer
+    { str: 'VALOR VENTA', x: 402, y: 550 },
+    { str: 'US$', x: 475, y: 550 },
+    { str: '212.55', x: 534, y: 550 },
+    { str: 'I.G.V.', x: 402, y: 536 },
+    { str: '18.00%', x: 446, y: 536 },
+    { str: '38.26', x: 534, y: 536 },
+    { str: 'TOTAL', x: 402, y: 522 },
+    { str: '250.81', x: 534, y: 522 },
+  ];
+
+  const baseSettings = {
+    ...getDefaultSettingsForCrop('ARANDANOS'),
+    tipoCambioUsdPen: 3.75,
+    normalizarConIgv: false,
+    igvPct: 18,
+  };
+
+  const parsedNoIgv = parseNisiraOcPdfPages({
+    pages: [syntheticPage],
+    fileName: 'OCO_98765.pdf',
+    relativePath: '01_PEDIDO_1/03_ORDENES_DE_COMPRA/OCO_98765.pdf',
+    fileId: 'pdf-synth-1',
+    pedidoCarpeta: '01_PEDIDO_1',
+    tipoPedido: 'REGULAR',
+    settings: baseSettings,
+  });
+
+  assert.equal(parsedNoIgv.nroOc, '0002/0098765');
+  assert.equal(parsedNoIgv.fechaOc, '2026-06-15');
+  assert.equal(parsedNoIgv.moneda, 'USD');
+  assert.equal(parsedNoIgv.igvIncluido, false);
+  assert.equal(parsedNoIgv.uvaLines.length, 0);
+  assert.equal(parsedNoIgv.arandanosLines.length, 2);
+  assert.equal(parsedNoIgv.arandanosLines[0].descripcion, 'PLUMON PARA PIZARRA PUNTA GRUESA AZUL');
+  assert.equal(parsedNoIgv.arandanosLines[0].cantidad, 10);
+  assert.equal(parsedNoIgv.arandanosLines[0].precioUnitarioOriginal, 1.255);
+  assert.equal(parsedNoIgv.arandanosLines[0].precioUnitarioPen, Number((1.255 * 3.75).toFixed(4)));
+
+  // Scan via scanRootFolderBuffers: PDF in 03_ORDENES_DE_COMPRA is absorbed; PDF in 00_MAESTROS is ignored cleanly
+  const scan = scanRootFolderBuffers({
+    rootFolderName: 'UTILES_OFICINA_2026',
+    entries: [
+      {
+        relativePath: '00_MAESTROS/Manual_No_Leer.pdf',
+        fileName: 'Manual_No_Leer.pdf',
+        fileSize: 500,
+        lastModified: 1700000500,
+        buffer: new ArrayBuffer(0),
+      },
+      {
+        relativePath: '01_PEDIDO_1/03_ORDENES_DE_COMPRA/OCO_98765.pdf',
+        fileName: 'OCO_98765.pdf',
+        fileSize: 4096,
+        lastModified: 1700000501,
+        buffer: new ArrayBuffer(0),
+        pdfPages: [syntheticPage],
+      },
+    ],
+    existingCatalog: [],
+    existingRequests: [],
+    existingRootSignatures: new Set<string>(),
+    existingOcSignatures: new Set<string>(),
+    settings: { ...baseSettings, normalizarConIgv: true },
+  });
+
+  assert.equal(scan.ignoredFilesCount, 1);
+  assert.equal(scan.ocLinesArandanos.length, 2);
+  assert.equal(scan.ocFilesArandanos.length, 1);
+  // With normalizarConIgv: true -> 100 USD * 3.75 * 1.18 = 442.50 PEN
+  assert.equal(scan.ocLinesArandanos[1].precioUnitarioPen, 442.5);
+});
+
+test('parseNisiraOcPdfBuffer extracts real NISIRA PDF fixture end-to-end when present', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const pdfPath = path.resolve(process.cwd(), 'public/assets/aistudio/OCO_27615_0de23887.pdf');
+  if (!fs.existsSync(pdfPath)) return;
+
+  const { parseNisiraOcPdfBuffer } = await import('../services/pdfOcParser');
+  const { getDefaultSettingsForCrop } = await import('./seedData');
+
+  const raw = fs.readFileSync(pdfPath);
+  const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+
+  const settingsNoIgv = { ...getDefaultSettingsForCrop('UVA'), normalizarConIgv: false, igvPct: 18 };
+  const resNoIgv = await parseNisiraOcPdfBuffer({
+    buffer: ab,
+    fileName: 'OCO 27615.pdf',
+    relativePath: '01_PEDIDO_1/03_ORDENES_DE_COMPRA/OCO 27615.pdf',
+    fileId: 'real-pdf-1',
+    pedidoCarpeta: '01_PEDIDO_1',
+    tipoPedido: 'REGULAR',
+    settings: settingsNoIgv,
+  });
+
+  assert.equal(resNoIgv.nroOc, '0001/0027615');
+  assert.equal(resNoIgv.fechaOc, '2026-10-20');
+  assert.equal(resNoIgv.moneda, 'PEN');
+  assert.equal(resNoIgv.igvIncluido, false);
+  assert.equal(resNoIgv.uvaLines.length, 1);
+  assert.equal(resNoIgv.uvaLines[0].codigoProducto, '252404100083');
+  assert.equal(resNoIgv.uvaLines[0].um, 'UND');
+  assert.equal(resNoIgv.uvaLines[0].cantidad, 41);
+  assert.equal(resNoIgv.uvaLines[0].precioUnitarioOriginal, 2.9);
+  assert.equal(resNoIgv.uvaLines[0].precioUnitarioPen, 2.9);
+
+  // Toggle IGV (+18%) -> 2.9000 * 1.18 = 3.422
+  const settingsWithIgv = { ...settingsNoIgv, normalizarConIgv: true };
+  const resWithIgv = await parseNisiraOcPdfBuffer({
+    buffer: ab,
+    fileName: 'OCO 27615.pdf',
+    fileId: 'real-pdf-2',
+    settings: settingsWithIgv,
+  });
+  assert.equal(resWithIgv.uvaLines[0].precioUnitarioPen, 3.422);
+});
+
 
 
 

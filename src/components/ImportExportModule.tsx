@@ -178,7 +178,7 @@ export const ImportExportModule: React.FC = () => {
     options?: { forceReplaceFromZero?: boolean; dirHandle?: FileSystemDirectoryHandleLike | null }
   ) => {
     if (entries.length === 0) {
-      notify('No se encontraron archivos .xlsx, .xls o .csv dentro de la carpeta seleccionada.', 'warning');
+      notify('No se encontraron archivos .xlsx, .xls, .csv o .pdf dentro de la carpeta seleccionada.', 'warning');
       return;
     }
     setScanningRoot(true);
@@ -286,7 +286,7 @@ export const ImportExportModule: React.FC = () => {
     const firstRel = (rawFiles[0] as File & { webkitRelativePath?: string }).webkitRelativePath || '';
     const folderName = firstRel.includes('/') ? firstRel.split('/')[0] : 'Carpeta_Local';
     const entries = rawFiles
-      .filter((f) => /\.(xlsx|xls|csv)$/i.test(f.name) && !f.name.startsWith('~$'))
+      .filter((f) => /\.(xlsx|xls|csv|pdf)$/i.test(f.name) && !f.name.startsWith('~$'))
       .map((f) => {
         const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
         // Strip top-level root folder prefix so classifyRootFilePath sees 00_MAESTROS/... or 01_PEDIDO_1/...
@@ -705,7 +705,7 @@ export const ImportExportModule: React.FC = () => {
             <p className="text-slate-600 leading-relaxed">
               Acepta cualquier carpeta <code className="font-mono text-[11px]">XX_*</code> con subcarpetas{' '}
               <code className="font-mono text-[11px]">01_SOLICITUDES</code>, <code className="font-mono text-[11px]">02_REQUERIMIENTOS_RQ</code> y{' '}
-              <code className="font-mono text-[11px]">03_ORDENES_DE_COMPRA</code>.
+              <code className="font-mono text-[11px]">03_ORDENES_DE_COMPRA</code> (lee PDF oficiales de NISIRA, Excel y CSV).
             </p>
           </div>
           <div className="rounded-md border border-amber-200 bg-amber-50/60 p-3 space-y-1">

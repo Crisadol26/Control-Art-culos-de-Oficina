@@ -70,7 +70,7 @@ export async function verifyDirectoryPermission(
   }
 }
 
-const VALID_SPREADSHEET_EXTS = ['.xlsx', '.xls', '.csv'];
+const VALID_ROOT_SCAN_EXTS = ['.xlsx', '.xls', '.csv', '.pdf'];
 
 export interface ScannedLocalFile {
   file: File;
@@ -94,7 +94,7 @@ export async function readSpreadsheetFilesFromDirectory(
       const lower = entry.name.toLowerCase();
       if (
         !entry.name.startsWith('~$') &&
-        VALID_SPREADSHEET_EXTS.some((ext) => lower.endsWith(ext))
+        VALID_ROOT_SCAN_EXTS.some((ext) => lower.endsWith(ext))
       ) {
         const file = await entry.getFile();
         files.push(file);
@@ -106,7 +106,7 @@ export async function readSpreadsheetFilesFromDirectory(
 
 /**
  * Recursively walks a linked local root directory (e.g. UTILES_OFICINA_2026) and collects
- * all .xlsx / .xls / .csv files with their normalized forward-slash relativePath.
+ * all .xlsx / .xls / .csv / .pdf files with their normalized forward-slash relativePath.
  */
 export async function walkDirectorySpreadsheetFiles(
   rootHandle: FileSystemDirectoryHandleLike
@@ -127,7 +127,7 @@ export async function walkDirectorySpreadsheetFiles(
         await traverse(entry as unknown as FileSystemDirectoryHandleLike, rel);
       } else if (entry.kind === 'file' && entry.getFile) {
         const lower = entryName.toLowerCase();
-        if (VALID_SPREADSHEET_EXTS.some((ext) => lower.endsWith(ext))) {
+        if (VALID_ROOT_SCAN_EXTS.some((ext) => lower.endsWith(ext))) {
           const file = await entry.getFile();
           collected.push({ file, relativePath: rel });
         }

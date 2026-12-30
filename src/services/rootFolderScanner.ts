@@ -31,6 +31,7 @@ import {
 import { ACTIVE_DEFAULT_CAMPAIGN } from '../core/seedData';
 import { parseUserRequestBuffers, readWorkbookFromBuffer } from './fileParsers';
 import { ScannedLocalFile } from './fileSystemAccess';
+import { extractPdfTextPages, parseNisiraOcPdfPages, PdfTextItem } from './pdfOcParser';
 
 export interface RootFilePathClassification {
   category: RootFolderCategory;
@@ -245,6 +246,8 @@ export interface RootBufferEntry {
   fileSize: number;
   lastModified: number;
   buffer: ArrayBuffer;
+  pdfPages?: PdfTextItem[][];
+  pdfError?: string;
 }
 
 export interface RootFolderScanResult {
@@ -852,6 +855,13 @@ export function scanRootFolderBuffers(params: {
       continue;
     }
 
+    const isPdf = entry.fileName.toLowerCase().endsWith('.pdf');
+    // PDFs are only parsed inside 03_ORDENES_DE_COMPRA/; ignore PDFs in spreadsheet-only folders
+    if (isPdf && cls.category !== 'ORDENES_DE_COMPRA') {
+      ignoredFilesCount++;
+      continue;
+    }
+
     if (cls.pedidoCarpeta && cls.tipoPedido) {
       const tracker = ensureOrderFolder(cls.pedidoCarpeta, cls.tipoPedido);
       if (cls.category === 'SOLICITUDES') tracker.solicitudesFiles++;
@@ -1035,14 +1045,37 @@ export function scanRootFolderBuffers(params: {
   for (const item of ocEntries) {
     const sig = buildRootFileSignature(item.entry.relativePath, item.entry.fileSize, item.entry.lastModified);
     const fileId = `oc-root-${Date.now()}-${newProcessedFiles.length}`;
+    const isPdf = item.entry.fileName.toLowerCase().endsWith('.pdf');
     try {
-      const parsed = parseOcBufferSmart({
-        entry: item.entry,
-        fileId,
-        pedidoCarpeta: item.pedidoCarpeta,
-        tipoPedido: item.tipoPedido,
-        settings,
-      });
+      if (isPdf && item.entry.pdfError) {
+        warnings.push(`Error leyendo PDF ${item.entry.relativePath}: ${item.entry.pdfError}`);
+        continue;
+      }
+
+      const parsed = isPdf
+        ? parseNisiraOcPdfPages({
+            pages: item.entry.pdfPages ?? [],
+            fileName: item.entry.fileName,
+            relativePath: item.entry.relativePath,
+            fileId,
+            pedidoCarpeta: item.pedidoCarpeta,
+            tipoPedido: item.tipoPedido,
+            settings,
+          })
+        : parseOcBufferSmart({
+            entry: item.entry,
+            fileId,
+            pedidoCarpeta: item.pedidoCarpeta,
+            tipoPedido: item.tipoPedido,
+            settings,
+          });
+
+      if (isPdf && parsed.uvaLines.length === 0 && parsed.arandanosLines.length === 0) {
+        warnings.push(
+          `El PDF ${item.entry.relativePath} no contiene líneas de OC NISIRA legibles (si es escaneado como imagen, expórtalo directo desde NISIRA).`
+        );
+        continue;
+      }
 
       if (parsed.uvaLines.length > 0) {
         ocFilesUva.push({
@@ -1082,7 +1115,7 @@ export function scanRootFolderBuffers(params: {
         lastModified: item.entry.lastModified,
         signature: sig,
         importedAt: now,
-        summary: `${parsed.uvaLines.length} líneas OC Uva · ${parsed.arandanosLines.length} líneas OC Arándanos`,
+        summary: `${parsed.uvaLines.length} líneas OC Uva · ${parsed.arandanosLines.length} líneas OC Arándanos${isPdf ? ' (PDF NISIRA)' : ''}`,
       });
     } catch (err) {
       warnings.push(`Error en OC ${item.entry.relativePath}: ${err instanceof Error ? err.message : 'Formato inválido'}`);
@@ -1131,13 +1164,37 @@ export async function scanRootFolderFiles(params: {
 }): Promise<RootFolderScanResult> {
   const entries: RootBufferEntry[] = [];
   for (const item of params.files) {
+    const cls = classifyRootFilePath(item.relativePath);
+    const isPdf = item.file.name.toLowerCase().endsWith('.pdf');
+    if (isPdf && cls.category !== 'ORDENES_DE_COMPRA') {
+      continue;
+    }
+
     const buffer = await item.file.arrayBuffer();
+    let pdfPages: PdfTextItem[][] | undefined;
+    let pdfError: string | undefined;
+
+    if (isPdf) {
+      const sig = buildRootFileSignature(item.relativePath, item.file.size, item.file.lastModified);
+      const alreadyProcessed =
+        params.existingRootSignatures.has(sig) || params.existingOcSignatures.has(sig);
+      if (!alreadyProcessed) {
+        try {
+          pdfPages = await extractPdfTextPages(buffer);
+        } catch (err) {
+          pdfError = err instanceof Error ? err.message : 'No se pudo leer el PDF';
+        }
+      }
+    }
+
     entries.push({
       relativePath: item.relativePath,
       fileName: item.file.name,
       fileSize: item.file.size,
       lastModified: item.file.lastModified,
       buffer,
+      pdfPages,
+      pdfError,
     });
   }
   return scanRootFolderBuffers({

@@ -29,7 +29,7 @@ const FOLDER_TREE_TEXT = `UTILES_OFICINA_2026/
 ├── 01_PEDIDO_1/
 │   ├── 01_SOLICITUDES/                  # Excel unificado (7 Uva + PISCO)
 │   ├── 02_REQUERIMIENTOS_RQ/            # Respaldos de salida almacén (RQ)
-│   └── 03_ORDENES_DE_COMPRA/            # Exportaciones OC NISIRA (.xlsx/.csv)
+│   └── 03_ORDENES_DE_COMPRA/            # OC NISIRA (.pdf oficial, .xlsx o .csv)
 │
 ├── 02_PEDIDO_2/
 │   ├── 01_SOLICITUDES/
@@ -93,8 +93,9 @@ C) 00_MAESTROS / Equivalencias NISIRA (Opcional)
 D) XX_* / 01_SOLICITUDES / Libro Excel Unificado de Usuarios
    7 hojas Uva (sin ADM; LA ESPERANZA con desplegable 1/2/3) + 1 hoja PISCU/PISCO para Arándanos (Campo / Packing).
 
-E) XX_* / 03_ORDENES_DE_COMPRA / Exportaciones de OC de NISIRA (.xlsx o .csv)
-   Columnas: NRO_OC, FECHA, PROVEEDOR, CODIGO, DESCRIPCION, UM, CANTIDAD, PRECIO_UNIT, MONEDA, IGV_INCLUIDO, CONSUMIDOR, AREA
+E) XX_* / 03_ORDENES_DE_COMPRA / Órdenes de Compra de NISIRA (.pdf oficial, .xlsx o .csv)
+   PDF NISIRA: lectura automática de Nro OC, Fecha, Proveedor, Código, Descripción, U.M., Cantidad, P.Unitario (4 dec.), Moneda e IGV (18%).
+   Excel/CSV: NRO_OC, FECHA, PROVEEDOR, CODIGO, DESCRIPCION, UM, CANTIDAD, PRECIO_UNIT, MONEDA, IGV_INCLUIDO, CONSUMIDOR, AREA
 `;
 
 type TreeViewTab = 'TREE' | 'WINDOWS' | 'MAC_LINUX';
@@ -603,11 +604,11 @@ export const HomeGuideModule: React.FC<LandingScreenProps> = ({
                       <td className="py-2.5 pl-6 pr-3 font-mono text-[11px] font-semibold text-amber-800 whitespace-nowrap">
                         XX_*/03_ORDENES_DE_COMPRA/
                       </td>
-                      <td className="py-2.5 px-3 font-medium text-slate-900 whitespace-nowrap">Órdenes de Compra</td>
+                      <td className="py-2.5 px-3 font-medium text-slate-900 whitespace-nowrap">Órdenes de Compra (.pdf / .xlsx / .csv)</td>
                       <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">
-                        NRO_OC · FECHA · PROVEEDOR · CODIGO · DESCRIPCION · UM · CANTIDAD · PRECIO_UNIT · MONEDA · IGV_INCLUIDO · CONSUMIDOR · AREA
+                        PDF oficial NISIRA (automático) o Excel/CSV: NRO_OC · FECHA · PROVEEDOR · CODIGO · CANTIDAD · PRECIO_UNIT · MONEDA · IGV
                       </td>
-                      <td className="py-2.5 pl-3 pr-6">Actualiza precios reales y descuenta presupuesto.</td>
+                      <td className="py-2.5 pl-3 pr-6">Actualiza precios reales (4 dec.), controla IGV 18% y descuenta presupuesto.</td>
                     </tr>
                   </tbody>
                 </table>

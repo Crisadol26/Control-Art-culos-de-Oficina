@@ -25,12 +25,8 @@ import {
 import { buildSampleOcLines } from '../core/seedData';
 import { OcColumnMapping, OcPriceRule, ProcessedOcFile, PurchaseOrderLine } from '../core/types';
 import { extractSheetHeadersAndSample, parseOcFileWithMapping } from '../services/fileParsers';
-import {
-  buildFileSignature,
-  isFileSystemAccessSupported,
-  pickLocalDirectory,
-  readSpreadsheetFilesFromDirectory,
-} from '../services/fileSystemAccess';
+import { buildFileSignature, walkDirectorySpreadsheetFiles } from '../services/fileSystemAccess';
+import { scanRootFolderFiles } from '../services/rootFolderScanner';
 import { ConfirmModal, EmptyStateBox, SectionHeader } from './ui/CommonUi';
 
 const OC_MAPPING_FIELDS: Array<{ key: keyof OcColumnMapping; label: string; required?: boolean }> = [
@@ -50,15 +46,18 @@ const OC_MAPPING_FIELDS: Array<{ key: keyof OcColumnMapping; label: string; requ
 
 export const OcFolderModule: React.FC = () => {
   const {
+    workspaceMode,
+    realWorkspace,
     activeCrop,
     catalog,
     ocFiles,
     ocLines,
     priceHistory,
     settings,
-    ocDirHandle,
-    setOcDirHandle,
+    rootDirHandle,
     setActiveModule,
+    loadUnifiedMasters,
+    applyRootFolderScan,
     updateSettings,
     appendOcData,
     clearOcData,
@@ -122,8 +121,8 @@ export const OcFolderModule: React.FC = () => {
       if (newFiles.length === 0) {
         notify(
           skipped > 0
-            ? `Carpeta al día: ${skipped} archivo(s) ya habían sido procesados anteriormente.`
-            : 'No se encontraron líneas válidas con el mapeo de columnas actual. Revisa el Asistente de Mapeo.',
+            ? `Sin cambios: ${skipped} archivo(s) ya habían sido procesados anteriormente.`
+            : 'No se encontraron líneas válidas de OC en el archivo. Si es PDF verifica que tenga texto seleccionable (exportado directo de NISIRA); si es Excel/CSV revisa el Mapeo de columnas.',
           skipped > 0 ? 'info' : 'warning'
         );
         return;
@@ -131,7 +130,7 @@ export const OcFolderModule: React.FC = () => {
 
       const res = await appendOcData(newFiles, newLines);
       notify(
-        `Sincronización completada: ${newFiles.length} archivo(s) nuevos · ${newLines.length} líneas de OC importadas${
+        `OC absorbidas: ${newFiles.length} archivo(s) nuevos · ${newLines.length} líneas de OC importadas${
           res.autoCreatedCatalogCount > 0
             ? ` · ${res.autoCreatedCatalogCount} código(s) creados como "Pendiente de revisar en catálogo"`
             : ''
@@ -145,32 +144,50 @@ export const OcFolderModule: React.FC = () => {
     }
   };
 
-  const handleLinkOcFolder = async () => {
-    try {
-      const handle = await pickLocalDirectory('read');
-      if (!handle) return;
-      setOcDirHandle(handle);
-      await updateSettings({ ocFolderName: handle.name });
-      notify(`Carpeta local de OC vinculada: "${handle.name}". Ahora puedes sincronizar sus archivos.`, 'success');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'No se pudo vincular la carpeta.', 'warning');
-    }
-  };
-
-  const handleSyncOcFolder = async () => {
-    if (!ocDirHandle) {
-      notify('Primero vincula una carpeta local de OC o sube los archivos manualmente.', 'warning');
+  const handleRescanRootForOcs = async () => {
+    if (!rootDirHandle) {
+      setActiveModule('importar');
       return;
     }
+    setSyncing(true);
     try {
-      const files = await readSpreadsheetFilesFromDirectory(ocDirHandle);
-      if (files.length === 0) {
-        notify(`La carpeta "${ocDirHandle.name}" no contiene archivos .xlsx, .xls o .csv.`, 'info');
-        return;
+      const files = await walkDirectorySpreadsheetFiles(rootDirHandle);
+      const unified = await loadUnifiedMasters({ forFreshRootLink: false });
+      const scanRes = await scanRootFolderFiles({
+        rootFolderName: rootDirHandle.name,
+        files,
+        existingCatalog: unified.catalog,
+        existingRequests: unified.allRequests,
+        existingRootSignatures: unified.allRootSignatures,
+        existingOcSignatures: unified.allOcSignatures,
+        settings,
+      });
+      const applied = await applyRootFolderScan(scanRes, {
+        replaceFromZero: false,
+        dirHandle: rootDirHandle,
+      });
+      const totalOcs = applied.uvaOcAdded + applied.araOcAdded;
+      if (totalOcs > 0) {
+        notify(
+          `Carpeta Raíz "${rootDirHandle.name}" re-escaneada: +${totalOcs} líneas de OC absorbidas${
+            applied.pendingCatalogCreated > 0
+              ? ` · ${applied.pendingCatalogCreated} código(s) creados como "Pendiente de revisar en catálogo"`
+              : ''
+          }.`,
+          applied.pendingCatalogCreated > 0 || scanRes.warnings.length > 0 ? 'warning' : 'success'
+        );
+      } else if (scanRes.warnings.length > 0) {
+        notify(`Re-escaneo con observaciones: ${scanRes.warnings[0]}`, 'warning');
+      } else {
+        notify(
+          `Carpeta Raíz "${rootDirHandle.name}" al día (${scanRes.skippedDuplicatesCount} archivo(s) ya procesados).`,
+          'info'
+        );
       }
-      await absorbFiles(files, 'DIRECTORY');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Error accediendo a la carpeta.', 'error');
+      notify(err instanceof Error ? err.message : 'Error al re-escanear la Carpeta Raíz.', 'error');
+    } finally {
+      setSyncing(false);
     }
   };
 
@@ -230,8 +247,8 @@ export const OcFolderModule: React.FC = () => {
   return (
     <div className="space-y-6">
       <SectionHeader
-        title="Carpeta de Órdenes de Compra (OC) y Actualización Real de Precios"
-        subtitle="Vincula tu carpeta local de OC descargadas de NISIRA, normaliza USD/PEN e IGV, y actualiza automáticamente el presupuesto real descontado a cada área."
+        title="Órdenes de Compra (OC) y Actualización Real de Precios"
+        subtitle="Absorbe automáticamente los PDF oficiales de NISIRA (o Excel/CSV) desde tu Carpeta Raíz (03_ORDENES_DE_COMPRA/), controla IGV 18% y recalcula el presupuesto real por área."
         actions={
           <>
             <button
@@ -243,7 +260,7 @@ export const OcFolderModule: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               <Settings2 className="h-3.5 w-3.5" />
-              Mapeo de columnas OC
+              Mapeo Excel/CSV
             </button>
             <button
               type="button"
@@ -258,56 +275,63 @@ export const OcFolderModule: React.FC = () => {
         }
       />
 
-      {/* Folder Link & Controls Panel */}
-      <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-4">
+      {/* Unified Root Folder Sync & Controls Panel */}
+      <div
+        data-testid="oc-unified-root-panel"
+        className="rounded-lg border border-slate-200 bg-white p-5 space-y-4"
+      >
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="font-semibold text-slate-900">Conexión con carpeta local de OC</span>
+              <span className="font-semibold text-slate-900">Sincronización única desde Carpeta Raíz</span>
               <span className="text-slate-400">·</span>
               <span className="text-slate-600">
-                {ocDirHandle
-                  ? `Vinculada: ${ocDirHandle.name}`
-                  : settings.ocFolderName
-                    ? `Última carpeta: ${settings.ocFolderName} (vuelve a vincular por seguridad del navegador)`
-                    : 'Ninguna carpeta vinculada'}
+                {rootDirHandle
+                  ? `Carpeta Raíz activa: ${rootDirHandle.name}`
+                  : workspaceMode === 'REAL' && realWorkspace.rootFolderName
+                    ? `Carpeta Raíz recordada: ${realWorkspace.rootFolderName}`
+                    : 'Sin Carpeta Raíz vinculada'}
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              {isFileSystemAccessSupported()
-                ? 'Compatible con File System Access API (óptimo en Chrome / Edge). Identifica archivos nuevos por nombre, tamaño y fecha sin duplicar registros.'
-                : 'Aviso: Tu navegador actual no expone showDirectoryPicker; utiliza Chrome o Edge para vinculación directa o sube tus archivos OC abajo.'}
+              Basta vincular tu carpeta una sola vez en <strong>Carpeta Raíz e Importar</strong>: lee automáticamente todas las
+              subcarpetas <code className="font-mono text-[11px] bg-slate-100 px-1 rounded">03_ORDENES_DE_COMPRA/</code>{' '}
+              (<strong>PDF de NISIRA</strong>, <code className="font-mono text-[11px]">.xlsx</code> y{' '}
+              <code className="font-mono text-[11px]">.csv</code>). También puedes subir OC sueltas abajo si lo necesitas.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {isFileSystemAccessSupported() && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleLinkOcFolder}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#173b5c] whitespace-nowrap"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  Vincular Carpeta de OC
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSyncOcFolder}
-                  disabled={!ocDirHandle || syncing}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-teal-700 bg-white px-3.5 py-2 text-xs font-medium text-teal-800 hover:bg-teal-50 disabled:opacity-50 whitespace-nowrap"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                  Sincronizar / Absorber OC
-                </button>
-              </>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {rootDirHandle ? (
+              <button
+                type="button"
+                data-testid="oc-rescan-root-btn"
+                onClick={handleRescanRootForOcs}
+                disabled={syncing}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#173b5c] disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                {syncing ? 'Escaneando...' : 'Re-escanear Carpeta Raíz'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="oc-goto-root-link-btn"
+                onClick={() => setActiveModule('importar')}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#173b5c] whitespace-nowrap"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                Ir a Carpeta Raíz
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
             )}
 
             <input
               ref={fileInputRef}
+              data-testid="oc-manual-file-input"
               type="file"
               multiple
-              accept=".xlsx,.xls,.csv"
+              accept=".pdf,.xlsx,.xls,.csv"
               onChange={(e) => {
                 if (e.target.files?.length) void absorbFiles(Array.from(e.target.files), 'UPLOAD');
                 e.target.value = '';
@@ -316,11 +340,13 @@ export const OcFolderModule: React.FC = () => {
             />
             <button
               type="button"
+              data-testid="oc-upload-manual-btn"
+              disabled={syncing}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
             >
               <Upload className="h-3.5 w-3.5" />
-              Subir archivos OC (.xlsx / .csv)
+              Subir OC sueltas (.pdf / .xlsx / .csv)
             </button>
           </div>
         </div>
@@ -429,10 +455,10 @@ export const OcFolderModule: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                Asistente de Mapeo de Columnas OC (guardar una sola vez)
+                Asistente de Mapeo de Columnas OC — solo para Excel/CSV
               </h3>
               <p className="text-xs text-slate-500">
-                Indica el nombre exacto de cada columna tal como aparece en tu reporte descargado de NISIRA.
+                Los PDF oficiales de NISIRA se leen automáticamente sin mapear. Usa esto solo si exportas OC en Excel o CSV con nombres de columna distintos.
               </p>
             </div>
             <div>
@@ -515,7 +541,7 @@ export const OcFolderModule: React.FC = () => {
         <EmptyStateBox
           icon={<FolderOpen className="h-5 w-5" />}
           title="Aún no se han absorbido Órdenes de Compra (OC)"
-          description="Vincula tu carpeta local de OC de NISIRA o sube tus archivos Excel/CSV con precios reales para actualizar automáticamente el consumo y la variación presupuestal de cada área."
+          description="Coloca tus PDF oficiales de NISIRA (o Excel/CSV) dentro de 03_ORDENES_DE_COMPRA/ y re-escanea tu Carpeta Raíz, o sube archivos OC sueltos directamente aquí."
           action={
             <>
               <button
@@ -524,7 +550,7 @@ export const OcFolderModule: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#173b5c]"
               >
                 <Upload className="h-3.5 w-3.5" />
-                Subir archivo OC (.xlsx / .csv)
+                Subir OC (.pdf / .xlsx / .csv)
               </button>
               <button
                 type="button"

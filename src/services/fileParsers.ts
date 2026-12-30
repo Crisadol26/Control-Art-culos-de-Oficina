@@ -28,6 +28,7 @@ import {
   parseNumericValue,
   resolveSedeConsumer,
 } from '../core/calculations';
+import { parseNisiraOcPdfBuffer } from './pdfOcParser';
 
 /**
  * Decodes ArrayBuffer CSV bytes automatically detecting UTF-8 vs Windows-1252 (Latin1)
@@ -696,6 +697,16 @@ export async function parseOcFileWithMapping(params: {
   settings: AppSettings;
 }): Promise<PurchaseOrderLine[]> {
   const buffer = await params.file.arrayBuffer();
+  if (params.file.name.toLowerCase().endsWith('.pdf')) {
+    const parsedPdf = await parseNisiraOcPdfBuffer({
+      buffer,
+      fileName: params.file.name,
+      relativePath: params.file.name,
+      fileId: params.fileId,
+      settings: params.settings,
+    });
+    return [...parsedPdf.uvaLines, ...parsedPdf.arandanosLines];
+  }
   return parseOcBufferWithMapping({
     buffer,
     fileName: params.file.name,

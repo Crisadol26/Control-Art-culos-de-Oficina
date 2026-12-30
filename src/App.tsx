@@ -46,7 +46,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'importar', label: 'Carpeta Raíz e Importar', shortLabel: 'Carpeta Raíz', icon: Upload },
   { id: 'conglomerador', label: 'Conglomerador', shortLabel: 'Conglomerador', icon: Layers },
   { id: 'nisira', label: 'Carga Masiva NISIRA', shortLabel: 'NISIRA', icon: ClipboardCopy },
-  { id: 'ordenes_compra', label: 'Carpeta OC y Precios', shortLabel: 'Carpeta OC', icon: FolderSync },
+  { id: 'ordenes_compra', label: 'Órdenes de Compra (OC)', shortLabel: 'OC y Precios', icon: FolderSync },
   { id: 'conciliacion', label: 'Conciliación Stock', shortLabel: 'Stock OC−Real', icon: Scale },
   { id: 'maestros', label: 'Maestros y Config.', shortLabel: 'Maestros', icon: Database },
 ];
