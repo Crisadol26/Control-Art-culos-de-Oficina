@@ -35,6 +35,7 @@ import {
   getCampaignFromMonth,
   isCampaignCode,
   normalizeCampaignCode,
+  normalizeFilterKey,
 } from '../core/calculations';
 import {
   AreaBudget,
@@ -130,6 +131,47 @@ export const DashboardModule: React.FC = () => {
       months: Array.from(monthSet).sort(),
     };
   }, [budgets, requests]);
+
+  const availableAreas = useMemo(() => {
+    const map = new Map<string, string>();
+    // Prefer original display casing from budgets first, then master areas, then requests
+    for (const b of budgets) {
+      const label = b.area.trim().replace(/\s+/g, ' ');
+      const key = normalizeFilterKey(label);
+      if (key && !map.has(key)) map.set(key, label);
+    }
+    for (const a of areas) {
+      const label = a.area.trim().replace(/\s+/g, ' ');
+      const key = normalizeFilterKey(label);
+      if (key && !map.has(key)) map.set(key, label);
+    }
+    for (const r of requests) {
+      const label = r.area.trim().replace(/\s+/g, ' ');
+      const key = normalizeFilterKey(label);
+      if (key && !map.has(key)) map.set(key, label);
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [budgets, areas, requests]);
+
+  const availableGerencias = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const g of settings.gerenciasCustom) {
+      const label = g.trim();
+      const key = normalizeFilterKey(label);
+      if (key && !map.has(key)) map.set(key, label);
+    }
+    for (const b of budgets) {
+      const label = b.gerencia.trim();
+      const key = normalizeFilterKey(label);
+      if (key && !map.has(key)) map.set(key, label);
+    }
+    for (const r of requests) {
+      const label = r.gerencia.trim();
+      const key = normalizeFilterKey(label);
+      if (key && !map.has(key)) map.set(key, label);
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [settings.gerenciasCustom, budgets, requests]);
 
   const metrics = useMemo(
     () =>
@@ -483,7 +525,7 @@ export const DashboardModule: React.FC = () => {
               className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-teal-600 focus:outline-none"
             >
               <option value="ALL">Todas las gerencias</option>
-              {settings.gerenciasCustom.map((g) => (
+              {availableGerencias.map((g) => (
                 <option key={g} value={g}>
                   {g}
                 </option>
@@ -502,9 +544,9 @@ export const DashboardModule: React.FC = () => {
               className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-teal-600 focus:outline-none"
             >
               <option value="ALL">Todas las áreas</option>
-              {areas.map((a) => (
-                <option key={a.id} value={a.area}>
-                  {a.area}
+              {availableAreas.map((areaLabel) => (
+                <option key={areaLabel} value={areaLabel}>
+                  {areaLabel}
                 </option>
               ))}
             </select>

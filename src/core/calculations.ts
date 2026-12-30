@@ -907,6 +907,15 @@ export interface DashboardMetrics {
   }>;
 }
 
+export function normalizeFilterKey(raw: unknown): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
 export function computeDashboardMetrics(params: {
   requests: RequestLine[];
   budgets: AreaBudget[];
@@ -918,6 +927,10 @@ export function computeDashboardMetrics(params: {
 }): DashboardMetrics {
   const { requests, budgets, ocLines, realStock, catalog, filters, exchangeRate = 3.75 } = params;
   const tc = exchangeRate > 0 ? exchangeRate : 3.75;
+
+  const filterSedeKey = filters.sede !== 'ALL' ? normalizeFilterKey(filters.sede) : 'ALL';
+  const filterGerenciaKey = filters.gerencia !== 'ALL' ? normalizeFilterKey(filters.gerencia) : 'ALL';
+  const filterAreaKey = filters.area !== 'ALL' ? normalizeFilterKey(filters.area) : 'ALL';
 
   const matchPeriodo = (p: string) => {
     if (filters.periodo === 'ALL') return true;
@@ -932,9 +945,9 @@ export function computeDashboardMetrics(params: {
   const filteredRequests = requests.filter((r) => {
     if (r.estado === 'EXCLUIDO') return false;
     if (!matchPeriodo(r.lotePeriodo)) return false;
-    if (filters.sede !== 'ALL' && r.sede !== filters.sede) return false;
-    if (filters.gerencia !== 'ALL' && r.gerencia !== filters.gerencia) return false;
-    if (filters.area !== 'ALL' && r.area !== filters.area) return false;
+    if (filterSedeKey !== 'ALL' && normalizeFilterKey(r.sede) !== filterSedeKey) return false;
+    if (filterGerenciaKey !== 'ALL' && normalizeFilterKey(r.gerencia) !== filterGerenciaKey) return false;
+    if (filterAreaKey !== 'ALL' && normalizeFilterKey(r.area) !== filterAreaKey) return false;
     if (filters.familia !== 'ALL' && r.familia !== filters.familia) return false;
     if (filters.estado !== 'ALL' && r.estado !== filters.estado) return false;
     return true;
@@ -942,9 +955,9 @@ export function computeDashboardMetrics(params: {
 
   const filteredBudgets = budgets.filter((b) => {
     if (!matchPeriodo(b.periodo)) return false;
-    if (filters.sede !== 'ALL' && b.sede !== '*' && b.sede !== filters.sede) return false;
-    if (filters.gerencia !== 'ALL' && b.gerencia !== filters.gerencia) return false;
-    if (filters.area !== 'ALL' && b.area !== filters.area) return false;
+    if (filterSedeKey !== 'ALL' && b.sede !== '*' && normalizeFilterKey(b.sede) !== filterSedeKey) return false;
+    if (filterGerenciaKey !== 'ALL' && normalizeFilterKey(b.gerencia) !== filterGerenciaKey) return false;
+    if (filterAreaKey !== 'ALL' && normalizeFilterKey(b.area) !== filterAreaKey) return false;
     return true;
   });
 
@@ -988,7 +1001,7 @@ export function computeDashboardMetrics(params: {
   >();
 
   const ensureArea = (sede: string, gerencia: string, area: string): AreaBudgetRow => {
-    const key = `${sede}||${area.trim().toUpperCase()}`;
+    const key = `${normalizeFilterKey(sede)}||${normalizeFilterKey(area)}`;
     let row = areaMap.get(key);
     if (!row) {
       row = {
@@ -1049,9 +1062,9 @@ export function computeDashboardMetrics(params: {
     presupuestoTotalUsd += budgetUsd;
     presupuestoTotalPen += budgetPen;
 
-    const normArea = b.area.trim().toUpperCase();
+    const normArea = normalizeFilterKey(b.area);
     if (b.sede === '*') consolidatedAreaSet.add(normArea);
-    else specificSedeAreaSet.add(`${b.sede}||${normArea}`);
+    else specificSedeAreaSet.add(`${normalizeFilterKey(b.sede)}||${normArea}`);
 
     const areaRow = ensureArea(b.sede === '*' ? 'TODAS' : b.sede, b.gerencia, b.area);
     areaRow.presupuestoUsd += budgetUsd;
@@ -1101,9 +1114,11 @@ export function computeDashboardMetrics(params: {
     const pedRow = ensurePedidoCarpeta(carpetaLabel, tipoPedido);
     pedRow.lineas += 1;
 
-    const normArea = r.area.trim().toUpperCase();
+    const normArea = normalizeFilterKey(r.area);
     const targetAreaSede =
-      !specificSedeAreaSet.has(`${r.sede}||${normArea}`) && consolidatedAreaSet.has(normArea) ? 'TODAS' : r.sede;
+      !specificSedeAreaSet.has(`${normalizeFilterKey(r.sede)}||${normArea}`) && consolidatedAreaSet.has(normArea)
+        ? 'TODAS'
+        : r.sede;
     const areaRow = ensureArea(targetAreaSede, r.gerencia, r.area);
     const sedeRow = ensureSede(r.sede);
     const monthRow = ensureMonth(r.lotePeriodo);
@@ -1182,7 +1197,7 @@ export function computeDashboardMetrics(params: {
       const ocSig = `${oc.nroOc.trim().toUpperCase()}||${ocCode}`;
       if (linkedOcKeys.has(ocSig)) continue;
       if (!matchPeriodo(oc.periodo)) continue;
-      if (filters.area !== 'ALL' && (oc.area ?? '').trim().toUpperCase() !== filters.area.trim().toUpperCase()) {
+      if (filterAreaKey !== 'ALL' && normalizeFilterKey(oc.area) !== filterAreaKey) {
         continue;
       }
       if (filters.familia !== 'ALL' && classifyProductFamily(ocCode) !== filters.familia) continue;
@@ -1205,7 +1220,7 @@ export function computeDashboardMetrics(params: {
       else consumidoRegularesPen += montoDirecto;
 
       const ocArea = (oc.area || 'SIN ÁREA OC').trim();
-      const normOcArea = ocArea.toUpperCase();
+      const normOcArea = normalizeFilterKey(ocArea);
       const targetSede = consolidatedAreaSet.has(normOcArea) ? 'TODAS' : 'OC DIRECTA';
       const areaRow = ensureArea(targetSede, '', ocArea);
       areaRow.consumidoRealPen += montoDirecto;

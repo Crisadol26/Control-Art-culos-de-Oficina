@@ -1246,6 +1246,80 @@ test('3-Excel 00_MAESTROS templates (Catalogo, Equivalencias, Presupuesto) gener
   assert.equal(penOnly.presupuestoUsd, undefined);
 });
 
+test('Dashboard area filter matches budgets regardless of uppercase, accents, or spacing (cleanAreasImport vs Excel budgets)', () => {
+  const budgets: AreaBudget[] = [
+    {
+      id: 'b1',
+      periodo: '27_28',
+      tipoPeriodo: 'CAMPANA',
+      sede: '*',
+      gerencia: 'GAF',
+      area: 'Administración y Finanzas',
+      presupuestoUsd: 2400,
+      presupuestoPen: 9000,
+    },
+    {
+      id: 'b2',
+      periodo: '27_28',
+      tipoPeriodo: 'CAMPANA',
+      sede: '*',
+      gerencia: 'GOMC',
+      area: 'Empaque y Packing',
+      presupuestoUsd: 3500,
+      presupuestoPen: 13125,
+    },
+  ];
+  const cleanedAreas = cleanAreasImport(budgets.map((b) => ({ area: b.area, gerencia: b.gerencia })));
+  const adminUpper = cleanedAreas.find((a) => a.area.includes('ADMIN'))!.area;
+  const packingUpper = cleanedAreas.find((a) => a.area.includes('PACKING'))!.area;
+
+  // Selecting UPPERCASE area from cleanAreasImport OR accent-stripped variant must match mixed-case budget
+  const dashAdmin = computeDashboardMetrics({
+    requests: [],
+    budgets,
+    ocLines: [],
+    realStock: [],
+    catalog: [],
+    filters: { periodo: '27_28', sede: 'ALL', gerencia: 'ALL', area: adminUpper, familia: 'ALL', estado: 'ALL' },
+    exchangeRate: 3.75,
+  });
+  assert.equal(dashAdmin.presupuestoTotalUsd, 2400);
+  assert.equal(dashAdmin.presupuestoTotalPen, 9000);
+  assert.equal(dashAdmin.byArea.length, 1);
+
+  const dashAdminNoAccent = computeDashboardMetrics({
+    requests: [],
+    budgets,
+    ocLines: [],
+    realStock: [],
+    catalog: [],
+    filters: {
+      periodo: '27_28',
+      sede: 'ALL',
+      gerencia: 'ALL',
+      area: 'ADMINISTRACION Y FINANZAS',
+      familia: 'ALL',
+      estado: 'ALL',
+    },
+    exchangeRate: 3.75,
+  });
+  assert.equal(dashAdminNoAccent.presupuestoTotalUsd, 2400);
+  assert.equal(dashAdminNoAccent.byArea.length, 1);
+
+  const dashPacking = computeDashboardMetrics({
+    requests: [],
+    budgets,
+    ocLines: [],
+    realStock: [],
+    catalog: [],
+    filters: { periodo: '27_28', sede: 'ALL', gerencia: 'ALL', area: packingUpper, familia: 'ALL', estado: 'ALL' },
+    exchangeRate: 3.75,
+  });
+  assert.equal(dashPacking.presupuestoTotalUsd, 3500);
+  assert.equal(dashPacking.byArea.length, 1);
+});
+
+
 
 
 
